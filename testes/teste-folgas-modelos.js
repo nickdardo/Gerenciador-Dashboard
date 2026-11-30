@@ -284,7 +284,9 @@ const sec = (t) => console.log('\n\x1b[36m── ' + t + '\x1b[0m');
 
       ok(r.visiveis.includes('folgas'), 'o Gerenciador de Folgas está no menu');
       ok(!r.visiveis.includes('escala'), 'a Escala Base saiu do menu');
-      ok(!r.visiveis.includes('capacity'), 'a Escala Capacity também');
+      /* A Capacity voltou: é ela que transforma os horários do
+         dimensionamento em escala, e o fluxo de planilha não faz isso. */
+      ok(r.visiveis.includes('capacity'), 'a Escala Capacity está no menu');
       eq(r.visiveis[0], 'folgas', 'e é o primeiro item, porque é por onde o mês começa');
 
       ok(r.roteaveis.includes('capacity'),
@@ -292,7 +294,9 @@ const sec = (t) => console.log('\n\x1b[36m── ' + t + '\x1b[0m');
       eq(r.tituloCapacity, 'nav.capacity',
         'com a chave de título preservada, senão ela abriria com o título da página anterior');
       ok(!r.validasNoF5.includes('escala'),
-        'e um F5 não devolve ninguém para uma escala que já não está no menu');
+        'e um F5 não devolve ninguém para a Base, que já não está no menu');
+      ok(r.validasNoF5.includes('capacity'),
+        'mas devolve para a Capacity, que está');
       eq(r.rotuloFolgas, 'Gerenciador de Folgas', 'o rótulo traduzido existe');
       ok(errosMenu.length === 0, 'o menu montou sem exceção' + (errosMenu.length ? ': ' + errosMenu.join(' | ') : ''));
 

@@ -16,14 +16,19 @@ const ALL_ROLES = ['admin','gerente','coordenador','supervisor','lideranca','ope
    planilha no próprio navegador em vez de carregar 1.200 pessoas × 31
    dias do banco a cada abertura.
 
+   A Escala Capacity voltou ao menu: ela é onde os horários do
+   dimensionamento viram escala, e isso o fluxo de planilha não faz. A
+   Escala Base segue oculta por ora — continua roteável para quem tiver
+   o endereço e para o Comparador, que lê o cenário dela.
+
    `oculto` em vez de apagar a linha porque navigateTo tira daqui o
    título da barra de cima, o papel que pode ver a página e a chave de
-   tradução. Removida a linha, a Capacity abriria com o título da página
+   tradução. Removida a linha, a Base abriria com o título da página
    anterior. */
 const NAV_ITEMS = [
   { id: 'folgas',     icon: 'calendar',   label: 'Gerenciador de Folgas', i18nKey: 'nav.folgas', roles: ALL_ROLES },
+  { id: 'capacity',   icon: 'grid',       label: 'Escala Capacity', i18nKey: 'nav.capacity',   roles: ALL_ROLES },
   { id: 'escala',     icon: 'calendar',   label: 'Escala Base',     i18nKey: 'nav.escala',     roles: ALL_ROLES, oculto: true },
-  { id: 'capacity',   icon: 'grid',       label: 'Escala Capacity', i18nKey: 'nav.capacity',   roles: ALL_ROLES, oculto: true },
   { id: 'aderencia',  icon: 'clock',      label: 'Aderência',      i18nKey: 'nav.aderencia',  roles: ['admin','gerente','coordenador','supervisor','lideranca'] },
   { id: 'headcount',  icon: 'users',      label: 'Staff',      i18nKey: 'nav.staff',      roles: ['admin','gerente','coordenador','supervisor','lideranca'] },
   { id: 'gerador',    icon: 'settings',   label: 'Gerador',        i18nKey: 'nav.gerador',    roles: ['admin','gerente','coordenador','supervisor','lideranca'] },

@@ -316,24 +316,26 @@ function paginaDeTeste() {
        Folgas, que lê a planilha no navegador em vez de carregar o mês
        inteiro do banco.
 
-       Saíram do MENU, não do app: o botão "Escala Capacity" do Gerador
-       continua abrindo a Capacity com o dimensionamento alocado. Por
-       isso a declaração continua em NAV_ITEMS — é de lá que navigateTo
-       tira o título da barra de cima, o papel que pode ver a página e a
-       chave de tradução. O que mudou é que o menu e o retorno do F5
-       passam a filtrar `oculto`. */
-    sec('8. As escalas saíram do menu, mas continuam roteáveis');
+       A Capacity VOLTOU: ela é onde os horários do dimensionamento viram
+       escala, e isso o fluxo de planilha não faz. A Base segue oculta —
+       oculta do MENU, não do app: a rota continua viva, porque o
+       Comparador lê o cenário dela e quem tem o endereço continua
+       chegando. Por isso a declaração permanece em NAV_ITEMS, que é de
+       onde navigateTo tira o título da barra de cima, o papel que pode
+       ver a página e a chave de tradução. */
+    sec('8. A Capacity no menu, a Base oculta e roteável');
     {
       const app = fs.readFileSync(path.join(BASE, 'js', 'app.js'), 'utf8');
       const nav = app.match(/const NAV_ITEMS[\s\S]*?\n\];/);
       ok(!!nav, 'o menu lateral está declarado em NAV_ITEMS');
       if (nav) {
-        ok(/id:\s*'capacity'[^\n]*'Escala Capacity'[^\n]*oculto:\s*true/.test(nav[0]),
-          'a Escala Capacity continua declarada, marcada como oculta');
+        const linhaCap = /\{[^\n]*id:\s*'capacity'[^\n]*\}/.exec(nav[0]);
+        ok(!!linhaCap && !/oculto:\s*true/.test(linhaCap[0]),
+          'a Escala Capacity está no menu: ' + (linhaCap ? linhaCap[0].trim().slice(0, 80) : 'não declarada'));
         ok(/id:\s*'escala'[^\n]*'Escala Base'[^\n]*oculto:\s*true/.test(nav[0]),
-          'e a Escala Base também');
+          'e a Escala Base continua declarada, marcada como oculta');
         ok(/id:\s*'folgas'[^\n]*'Gerenciador de Folgas'/.test(nav[0]),
-          'com o Gerenciador de Folgas no lugar delas');
+          'com o Gerenciador de Folgas antes das duas');
       }
       ok(/case 'capacity':\s*pageCapacity\(/.test(app),
         'a rota da Capacity continua de pé, para o botão do Gerador');
