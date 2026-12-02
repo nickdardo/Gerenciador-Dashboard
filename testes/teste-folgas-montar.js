@@ -312,9 +312,9 @@ const sec = (t) => console.log('\n\x1b[36m── ' + t + '\x1b[0m');
   const telaHtml = path.join(BASE, 'testes', '.montar-ui.html');
   const DADOS = {
     colaboradores: [
-      { matricula: 1001, nome: 'ANA PAULA SOUZA', funcao: 'AUX RAMPA I', ch: '180' },
-      { matricula: 1002, nome: 'BRUNO LIMA COSTA', funcao: 'AUX RAMPA I', ch: '180' },
-      { matricula: 1003, nome: 'CARLA MENDES FARIA', funcao: 'ASG LIMPEZA I', ch: '180' },
+      { matricula: 1001, nome: 'ANA PAULA SOUZA', funcao: 'AUX RAMPA I', ch: '180', station: 'GRU' },
+      { matricula: 1002, nome: 'BRUNO LIMA COSTA', funcao: 'AUX RAMPA I', ch: '180', station: 'GRU' },
+      { matricula: 1003, nome: 'CARLA MENDES FARIA', funcao: 'ASG LIMPEZA I', ch: '180', station: 'GRU' },
     ],
     escala_colaborador: [
       { matricula: 1001, nome: 'ANA PAULA SOUZA', turno: 'RAMPA-A', entrada_manual: '05:00', saida_manual: '11:00' },
@@ -332,7 +332,8 @@ const sec = (t) => console.log('\n\x1b[36m── ' + t + '\x1b[0m');
 <script>
 window.DADOS = ${JSON.stringify(DADOS)};
 window.currentUserProfile = { role: 'admin', bases: ['*'] };
-window.eoColabs = new Map(window.DADOS.colaboradores.map((c) => [c.matricula, { funcao: c.funcao, station: 'GRU' }]));
+/* De propósito sem window.eoColabs: é o estado de quem abre o
+   Gerenciador de Folgas sem passar por Aderência ou Headcount. */
 window.gravou = null;
 window.dbFetchAll = async (t) => window.DADOS[t] || [];
 window.db = { from(t) {
@@ -361,6 +362,85 @@ window.db = { from(t) {
   await tela.evaluate(() => pageFolgas(document.getElementById('page-content')));
 
   ok(await tela.$('#fmo-montar') !== null, 'o cartão de montar aparece na página do Gerenciador');
+
+  sec('13a. A lista de bases se enche sozinha');
+  /* O defeito que isto tranca: `window.eoColabs` é carregado pelas telas
+     de Aderência e Headcount. Quem entra direto no Gerenciador de Folgas
+     não passa por nenhuma das duas, e o seletor de base ficava preso em
+     "cadastro ainda carregando" — para sempre, porque não havia ninguém
+     para carregá-lo. O admin, que pode ver todas as bases, não via
+     nenhuma, e o botão de montar só sabia dizer "escolha a base".
+
+     Por isso a página aqui começa SEM o roster em memória: é o estado em
+     que o usuário encontrou o defeito. */
+  let encheu = true;
+  try {
+    await tela.waitForFunction(() => {
+      const sel = document.getElementById('fgm-base');
+      return sel && [...sel.options].some((o) => o.value);
+    }, null, { timeout: 15000 });
+  } catch (_) { encheu = false; }
+  ok(encheu, 'abrir a página basta: o seletor de base se enche sem ninguém mandar');
+
+  const bases = await tela.evaluate(() => ({
+    semRoster: !window.eoColabs,
+    opcoes: [...document.getElementById('fgm-base').options].map((o) => o.value).filter(Boolean),
+    doBanco: window._fgmBasesBanco,
+  }));
+  ok(bases.semRoster, 'e isso sem o roster em memória, que é o estado do defeito');
+  ok(bases.opcoes.includes('GRU'), 'a base do cadastro chega ao seletor');
+  ok((bases.doBanco || []).includes('GRU'), 'vinda do banco, que é quem a tinha');
+
+  /* Escolhida a base, a linha do efetivo dizia "o cadastro ainda está
+     carregando" — e não estava. O usuário ficava sem saber quantas
+     pessoas o arquivo traria, esperando algo que não ia acontecer. */
+  let contou = true;
+  try {
+    await tela.waitForFunction(() => /pessoa\(s\) em/.test(document.getElementById('fgm-efetivo')?.textContent || ''),
+      null, { timeout: 15000 });
+  } catch (_) { contou = false; }
+  ok(contou, 'e a tela diz quantas pessoas a base tem, em vez de prometer um carregamento');
+  const chips = await tela.textContent('#fgm-efetivo');
+  ok(/3\s*pessoa/.test(chips || ''), 'com o número que o cadastro realmente tem');
+
+  sec('13a2. Uma resposta vazia não põe a tela para girar');
+  /* A função redesenha a si mesma quando a consulta volta, e o que a faz
+     parar é achar o resultado guardado. Uma resposta vazia que não fosse
+     guardada cairia no mesmo ramo, pediria de novo, e giraria sem fim
+     martelando o banco — sem nada na tela denunciando. */
+  const vazia = await tela.evaluate(async () => {
+    const antes = window.DADOS.colaboradores;
+    window.DADOS.colaboradores = [];
+    window._fgmEfetivoCache = new Map();
+    let pedidos = 0;
+    const original = window.db.from;
+    /* O laço, se existir, é de promessas resolvidas na hora: ele mata de
+       fome o relógio da página e o teste travaria em vez de falhar. Por
+       isso a stub para de responder depois de algumas consultas — o giro
+       perde o combustível, o relógio volta, e o que sobra é a contagem. */
+    const TETO = 5;
+    window.db.from = (t) => {
+      if (t !== 'colaboradores') return original(t);
+      pedidos++;
+      if (pedidos > TETO) {
+        const nunca = { select: () => nunca, eq: () => nunca, order: () => nunca,
+          range: () => new Promise(() => {}), then: () => new Promise(() => {}) };
+        return nunca;
+      }
+      return original(t);
+    };
+    try {
+      document.getElementById('fgm-base').value = 'GRU';
+      fgmTrocarBase();
+      await new Promise((r) => setTimeout(r, 900));
+      return { pedidos, texto: document.getElementById('fgm-efetivo').textContent };
+    } finally {
+      window.db.from = original; window.DADOS.colaboradores = antes; window._fgmEfetivoCache = new Map();
+    }
+  });
+  ok(vazia.pedidos <= 3, `a consulta não se repete sem parar (foram ${vazia.pedidos}, teto do teste 5)`);
+  ok(/ningu[ée]m cadastrado|0\s*pessoa/i.test(vazia.texto || ''),
+    'e a tela diz que não há ninguém, em vez de ficar carregando');
 
   await tela.evaluate(() => { document.getElementById('fgm-mes').value = '2026-12'; });
   await tela.click('#fmo-montar');

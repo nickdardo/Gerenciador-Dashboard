@@ -652,17 +652,32 @@ function fmoConferenciaHTML(fonte, base, mes) {
 window._fmoPronto = null;
 
 async function fmoMontarClick() {
-  const box = document.getElementById('fmo-resultado');
+  let box = document.getElementById('fmo-resultado');
   const btn = document.getElementById('fmo-montar');
-  const { base, ano, mes0 } = fgmEscolha();
+  let { base, ano, mes0 } = fgmEscolha();
   if (!base) {
-    box.innerHTML = `<p class="fmo-erro">Escolha a base no bloco acima — é ela que diz de quem é a escala.</p>`;
-    return;
+    /* "Escolha a base" só ajuda quando há base para escolher. Quando o
+       seletor está vazio, mandar escolher é devolver o problema para o
+       usuário — ele vê a lista vazia e não tem o que fazer. Então, antes
+       de reclamar, o painel busca; e, se buscou e não achou, diz o que
+       de fato aconteceu. */
+    box.innerHTML = `<p class="fmo-lendo"><span class="spin"></span> Buscando as bases do cadastro…</p>`;
+    await fgmCarregarBases();
+    ({ base, ano, mes0 } = fgmEscolha());
+    if (!base) {
+      const semNenhuma = !(window._fgmBasesBanco || []).length;
+      box.innerHTML = `<p class="fmo-erro">${semNenhuma
+        ? 'Não há ninguém ativo no cadastro, então não há base para montar. Importe o efetivo no Admin.'
+        : 'Escolha a base no bloco acima — é ela que diz de quem é a escala.'}</p>`;
+      return;
+    }
+    /* A busca redesenhou o bloco: a caixa de resultado é outra. */
+    box = document.getElementById('fmo-resultado');
   }
   const mes = `${ano}-${String(mes0 + 1).padStart(2, '0')}`;
 
   btn.disabled = true;
-  box.innerHTML = `<p class="fmo-lendo"><span class="spin"></span> Lendo o cadastro, a escala de ${mes}, o mês anterior e as férias…</p>`;
+  box.innerHTML = `<p class="fmo-lendo"><span class="spin"></span> Lendo o cadastro, a escala de ${fmoMesPorExtenso(mes)}, o mês anterior e as férias…</p>`;
   try {
     const pronto = await fmoMontar(base, mes);
     window._fmoPronto = { ...pronto, base, mes };

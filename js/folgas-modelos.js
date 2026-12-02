@@ -634,6 +634,14 @@
    A lista real sai do cadastro já carregado em memória (window.eoColabs),
    que é o mesmo lugar de onde o Admin tira a dele. Base sem ninguém
    cadastrado não aparece: não haveria efetivo para pôr no Excel. */
+/* As bases que o banco conhece.
+
+   Guardado à parte do `eoColabs` porque as duas fontes chegam por
+   caminhos diferentes: o roster inteiro é carregado pelas telas de
+   Aderência e Headcount, e esta aqui pode ser a primeira (e única) que
+   o usuário abre na sessão. */
+window._fgmBasesBanco = null;
+
 function fgmBasesDisponiveis() {
   const perfil = window.currentUserProfile?.bases || [];
   const todas = new Set();
@@ -643,6 +651,7 @@ function fgmBasesDisponiveis() {
       if (st) todas.add(st);
     }
   }
+  for (const b of window._fgmBasesBanco || []) todas.add(b);
   const doCadastro = [...todas].sort();
   if (perfil.includes('*')) return doCadastro;
   const autorizadas = perfil.map((b) => String(b).trim().toUpperCase());
@@ -659,8 +668,13 @@ function fgmBasesDisponiveis() {
    cada download. A consulta fica como reserva para quando a página for
    aberta antes de o cadastro terminar de carregar. */
 function fgmEfetivoEmMemoria(base) {
-  if (!window.eoColabs?.size) return null;
   const alvo = String(base || '').trim().toUpperCase();
+  /* O que já foi consultado no banco vale como "em memória": é o mesmo
+     dado, veio do mesmo lugar, e sem isto cada redesenho da tela
+     dispararia a consulta de novo. */
+  const guardado = window._fgmEfetivoCache?.get(alvo);
+  if (guardado) return guardado;
+  if (!window.eoColabs?.size) return null;
   const out = [];
   let maisRecente = null;
   for (const [, r] of window.eoColabs) {
@@ -757,7 +771,7 @@ function fgmBlocoHTML() {
           <select class="adh-month-select" id="fgm-base" onchange="fgmTrocarBase()">
             ${bases.length
               ? bases.map((b) => `<option value="${b}">${b}</option>`).join('')
-              : '<option value="">cadastro ainda carregando</option>'}
+              : `<option value="">${window._fgmBasesBanco ? 'nenhuma base no cadastro' : 'buscando as bases…'}</option>`}
           </select>
         </label>
         <label class="fgm-campo"><span>Mês</span>
@@ -807,15 +821,54 @@ function fgmTrocarBase() {
   try { localStorage.setItem('gde_escala_ultima_base', base); } catch (_) {}
 
   if (!base) {
-    alvo.innerHTML = '<span class="fgm-efetivo-vazio">Nenhuma base disponível — '
-      + 'o cadastro ainda pode estar carregando, ou o seu acesso não tem base atribuída.</span>';
+    /* Três situações diferentes chegavam aqui com a mesma frase, e a
+       frase descrevia a menos provável delas. Agora cada uma diz o que
+       é: ainda buscando, buscou e não achou ninguém, ou achou e o seu
+       acesso não alcança nenhuma. */
+    alvo.innerHTML = !window._fgmBasesBanco
+      ? '<span class="fgm-efetivo-vazio">Buscando as bases do cadastro…</span>'
+      : (window._fgmBasesBanco.length
+        ? '<span class="fgm-efetivo-vazio">O seu acesso não tem base atribuída. '
+          + 'Fale com o administrador — ou baixe o modelo em branco e monte a lista à mão.</span>'
+        : '<span class="fgm-efetivo-vazio">Não há ninguém ativo no cadastro. '
+          + 'Importe o efetivo no Admin, ou baixe o modelo em branco.</span>');
     return;
   }
 
   const m = fgmEfetivoEmMemoria(base);
   if (!m) {
-    alvo.innerHTML = `<span class="fgm-efetivo-vazio">Base <b>${base}</b> · o cadastro ainda está carregando; `
-      + 'o efetivo será buscado no banco na hora do download.</span>';
+    /* Sem o roster em memória — o caso de quem abre esta tela direto —
+       a mensagem antiga dizia "o cadastro ainda está carregando", e não
+       estava: ninguém o estava carregando. O usuário ficava sem saber
+       quantas pessoas o arquivo traria, numa linha que prometia uma
+       espera que nunca terminava.
+
+       Agora consulta. É uma leitura por base escolhida, a mesma que o
+       download faria de qualquer jeito, e o resultado fica guardado. */
+    alvo.innerHTML = `<span class="fgm-efetivo-vazio">Base <b>${base}</b> · consultando o efetivo no cadastro…</span>`;
+    /* A consulta demora e o usuário pode trocar de base no meio. Sem
+       este carimbo, a resposta da base antiga chegaria depois e
+       sobrescreveria a da nova — mostrando o efetivo de uma base sob o
+       nome de outra. */
+    const carimbo = (window._fgmPedido = (window._fgmPedido || 0) + 1);
+    fgmEfetivoDaBase(base).then((r) => {
+      if (carimbo !== window._fgmPedido) return;
+      window._fgmEfetivoCache = window._fgmEfetivoCache || new Map();
+      /* Guardado como objeto concreto, sempre.
+
+         Esta função redesenha a si mesma ao terminar, e o que a faz
+         parar é achar o resultado guardado. Guardar `null` — ou deixar
+         de guardar — faz o redesenho cair no mesmo ramo, pedir de novo,
+         e girar sem fim consumindo o banco. O caso é raro (resposta
+         vazia), e girar para sempre é bem pior que mostrar zero. */
+      window._fgmEfetivoCache.set(String(base).trim().toUpperCase(),
+        r && Array.isArray(r.pessoas) ? r : { pessoas: [], atualizadoEm: null });
+      if (document.getElementById('fgm-base')?.value === base) fgmTrocarBase();
+    }).catch((e) => {
+      if (carimbo !== window._fgmPedido) return;
+      alvo.innerHTML = `<span class="fgm-efetivo-vazio fgm-efetivo-alerta">Base <b>${base}</b> · `
+        + `não consegui consultar o efetivo (${String(e.message || e)}). O download tenta de novo.</span>`;
+    });
     return;
   }
   if (!m.pessoas.length) {
@@ -849,19 +902,54 @@ function fgmMontar() {
   } catch (_) {}
   fgmTrocarBase();
 
-  /* O cadastro carrega em paralelo com a página. Se ele chegar depois, a
-     lista de bases fica vazia para sempre — e o admin vê "sem base" numa
-     tela em que pode ver todas. */
-  if (!window.eoColabs?.size) {
-    let tentativas = 0;
-    const espera = setInterval(() => {
-      if (window.eoColabs?.size) {
-        clearInterval(espera);
-        const bloco = document.getElementById('fgm-base')?.closest('.fgm-wrap');
-        if (bloco) { bloco.outerHTML = fgmBlocoHTML(); fgmMontar(); }
-      } else if (++tentativas > 40) clearInterval(espera);   // ~20s e desiste
-    }, 500);
+  /* O cadastro não carrega sozinho nesta tela.
+
+     Antes havia aqui um laço que esperava `window.eoColabs` aparecer e
+     desistia em vinte segundos. Só que esse mapa é carregado pelas telas
+     de Aderência e Headcount — quem entra direto no Gerenciador de
+     Folgas espera por uma coisa que ninguém vai buscar, e o seletor fica
+     em "cadastro ainda carregando" para sempre. Era o que acontecia com
+     o admin, que pode ver todas as bases e não via nenhuma.
+
+     Agora a lista é buscada de fato. E é buscada barato: só a coluna
+     `station`, não o cadastro inteiro, porque para montar o seletor
+     basta saber que bases existem — quem precisa do efetivo de uma base
+     é o download, e esse já busca por conta própria. */
+  if (!fgmBasesDisponiveis().length) fgmCarregarBases();
+}
+
+/* Busca as bases no banco e redesenha o bloco.
+
+   Não lança: lista de bases vazia é uma tela a menos, não um erro de
+   aplicação — e o modelo em branco continua disponível. O que não pode
+   é a tela seguir dizendo "carregando" para sempre. */
+async function fgmCarregarBases() {
+  if (window._fgmBasesBanco) return window._fgmBasesBanco;
+  const sel = document.getElementById('fgm-base');
+  if (sel) sel.innerHTML = '<option value="">buscando as bases…</option>';
+  try {
+    const PAGE = 1000;
+    const set = new Set();
+    for (let from = 0; ; from += PAGE) {
+      const { data, error } = await db.from('colaboradores')
+        .select('station').eq('ativo', true).order('station').range(from, from + PAGE - 1);
+      if (error) throw new Error(error.message);
+      for (const r of data || []) {
+        const st = String(r.station || '').trim().toUpperCase();
+        if (st) set.add(st);
+      }
+      if (!data || data.length < PAGE) break;
+    }
+    window._fgmBasesBanco = [...set].sort();
+  } catch (e) {
+    console.warn('[folgas-modelos] bases:', e.message);
+    /* Vazio, e não nulo: sem isto a próxima chamada tentaria de novo, e
+       uma falha de rede viraria uma consulta por clique. */
+    window._fgmBasesBanco = [];
   }
+  const bloco = document.getElementById('fgm-base')?.closest('.fgm-wrap');
+  if (bloco) { bloco.outerHTML = fgmBlocoHTML(); fgmMontar(); }
+  return window._fgmBasesBanco;
 }
 
 function fgmAviso(texto, erro) {
