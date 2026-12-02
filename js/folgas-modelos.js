@@ -152,6 +152,73 @@
     set(LINHA_DATA, L + 6, 'FUNÇÃO');
     set(LINHA_DATA, L + 7, 'CONFERIR');
 
+    /* As fórmulas de uma linha, num lugar só.
+
+       Duas situações pedem as mesmas fórmulas: a linha em branco que
+       espera uma matrícula, e a linha de POSIÇÃO, exportada da escala
+       online, que já traz a função e o horário que o dimensionamento
+       pede e espera só a pessoa. A diferença entre as duas é pequena —
+       na posição, função e saída vêm do dimensionamento e não da BD —, e
+       pequena é exatamente o tamanho de diferença que, escrita duas
+       vezes, um dia vira duas regras diferentes sem ninguém notar.
+
+       `opts.funcao` liga a função puxada da BD (linha livre) ou deixa a
+       da posição (exportação). `opts.saida` idem para a saída calculada.
+       `opts.funcaoPosicao`, quando vem, faz o alarme comparar a função
+       de quem foi digitado com a que a posição pede. */
+    const cEnt = colLetra(L + 4), cCH = colLetra(L + 2), cFn = colLetra(L + 6);
+    const faixaCH = `$${colLetra(COL_CH)}$2:$${colLetra(COL_CH + 2)}$7`;
+    /* A matrícula é a 1ª coluna da faixa procurada, como o PROCV exige:
+       na BD ela é a coluna B, então a faixa começa em B. */
+    const BD = 'BD!$B:$G';
+    const busca = (lin, col) => `IFERROR(VLOOKUP($A${lin},${BD},${col},FALSE),"")`;
+
+    function formulasDaLinha(lin, opts = {}) {
+      const A = `$A${lin}`;
+      formulas.push([lin, 2, `IF(${A}="","",${busca(lin, 2)})`]);                        // NOME
+      formulas.push([lin, L + 2, `IF(${A}="","",${busca(lin, 4)})`]);                    // CARGA HORARIA
+      if (opts.funcao) formulas.push([lin, L + 6, `IF(${A}="","",${busca(lin, 3)})`]);   // FUNÇÃO
+      /* Saída = entrada + jornada da CH, com uma hora de intervalo a
+         partir de 210h — a mesma regra de escalaSaidaCalculada. MOD
+         fecha a volta do relógio para quem entra às 22:00. */
+      if (opts.saida) {
+        formulas.push([lin, L + 5,
+          `IF(OR(${A}="",${cEnt}${lin}=""),"",`
+          + `MOD(${cEnt}${lin}+(IFERROR(VLOOKUP(${cCH}${lin},${faixaCH},3,FALSE),0)`
+          + `+IF(N(${cCH}${lin})>=210,1,0))/24,1))`]);
+      }
+      /* O alarme.
+
+         Aqui estão os estados que o painel lê torto sem reclamar,
+         ditos na própria planilha antes do upload:
+
+         - matrícula em texto, que vira título de grupo e some com a
+           linha inteira;
+         - matrícula que não existe na BD, que deixa o nome vazio,
+           parte o grupo em dois e manda o resto para um grupo
+           inventado;
+         - entrada em texto, que o motor não lê como hora — a pessoa vê
+           "06:00" na tela e a escala sai sem horário nenhum. Este
+           apareceu no teste com o arquivo recalculado de verdade, não
+           na leitura do código;
+         - e, nas linhas de posição, a pessoa cuja função não é a que a
+           posição pede: o arquivo fica válido, a escala fica errada. */
+      const fnPos = opts.funcaoPosicao
+        ? `IF(AND(${A}<>"",${cFn}${lin}<>"",${busca(lin, 3)}<>"",${busca(lin, 3)}<>${cFn}${lin}),`
+          + `"Função de cadastro ("&${busca(lin, 3)}&") diferente da que esta posição pede",`
+        : '';
+      const fecha = opts.funcaoPosicao ? ')' : '';
+      formulas.push([lin, L + 7,
+        `IF(AND(${A}="",${cEnt}${lin}=""),"",`
+        + `IF(ISTEXT(${A}),"Matrícula como TEXTO — o painel vai ler esta linha como título de grupo",`
+        + `IF(AND(${A}<>"",COUNTIF(BD!$B:$B,${A})=0),"Matrícula não está na aba BD — o painel vai ignorar esta linha",`
+        + `IF(COUNTIF(BD!$B:$B,${A})>1,"Matrícula repetida na aba BD",`
+        + `IF(ISTEXT(${cEnt}${lin}),"Entrada digitada como TEXTO — o painel vai ler esta linha sem horário",`
+        + `IF(AND(${A}<>"",${cEnt}${lin}=""),"Falta o horário de entrada",`
+        + fnPos + `""))))))` + fecha]);
+      horas.push([lin, L + 4], [lin, L + 5]);
+    }
+
     // Tabela de CH, longe da grade para não disputar colunas com ela.
     set(1, COL_CH, 'CH');
     set(1, COL_CH + 1, 'HORAS NO MÊS');
@@ -168,6 +235,30 @@
     for (const g of grupos) {
       if (g.nome) { set(r, 1, g.nome); r++; }
       for (const p of g.pessoas) {
+        /* A linha de POSIÇÃO.
+
+           Ela vem da escala online: o dimensionamento já disse que
+           função é, em que horário, e quantas iguais a ela existem. O
+           que falta é quem. Então função, entrada e saída entram como
+           VALOR — são exigência da posição, não escolha de quem
+           preenche — e nome e carga horária entram como fórmula, porque
+           são da pessoa que ainda vai ser digitada.
+
+           A saída não é calculada aqui: ela é a do dimensionamento. Uma
+           posição de 06:00 às 12:00 continua sendo isso mesmo que a
+           pessoa que entre nela tenha 210h. */
+        if (p.posicao) {
+          if (p.mat) set(r, 1, typeof p.mat === 'number' ? p.mat : String(p.mat));
+          if (p.funcao) set(r, L + 6, p.funcao);
+          const entP = fracao(p.entrada);
+          if (entP !== null) set(r, L + 4, entP);
+          const saiP = fracao(p.saida);
+          if (saiP !== null) set(r, L + 5, saiP);
+          formulasDaLinha(r, { saida: false, funcao: false, funcaoPosicao: true });
+          r++;
+          continue;
+        }
+
         set(r, 1, p.vaga ? String(p.mat) : Number(p.mat));
         set(r, 2, p.nome);
         if (p.ch) set(r, L + 2, Number(p.ch));
@@ -231,50 +322,7 @@
        resultado vazio. Quando a matrícula é digitada, quem recalcula é o
        Excel, na hora. */
     const quantas = Number(linhasFormula) || 0;
-    if (quantas > 0) {
-      const chIni = colLetra(COL_CH), chFim = colLetra(COL_CH + 2);
-      const faixaCH = `$${chIni}$2:$${chFim}$7`;
-      /* A matrícula é a 1ª coluna da faixa procurada, como o PROCV exige:
-         na BD ela é a coluna B, então a faixa começa em B. */
-      const BD = 'BD!$B:$G';
-      const busca = (lin, col) => `IFERROR(VLOOKUP($A${lin},${BD},${col},FALSE),"")`;
-      for (let i = 0; i < quantas; i++, r++) {
-        const A = `$A${r}`;
-        const cEnt = colLetra(L + 4), cCH = colLetra(L + 2);
-        formulas.push([r, 2,     `IF(${A}="","",${busca(r, 2)})`]);                       // NOME
-        formulas.push([r, L + 2, `IF(${A}="","",${busca(r, 4)})`]);                       // CARGA HORARIA
-        formulas.push([r, L + 6, `IF(${A}="","",${busca(r, 3)})`]);                       // FUNÇÃO
-        /* Saída = entrada + jornada da CH, com uma hora de intervalo a
-           partir de 210h — a mesma regra de escalaSaidaCalculada. MOD
-           fecha a volta do relógio para quem entra às 22:00. */
-        formulas.push([r, L + 5,
-          `IF(OR(${A}="",${cEnt}${r}=""),"",`
-          + `MOD(${cEnt}${r}+(IFERROR(VLOOKUP(${cCH}${r},${faixaCH},3,FALSE),0)`
-          + `+IF(N(${cCH}${r})>=210,1,0))/24,1))`]);
-        /* O alarme.
-
-           Aqui estão os estados que o painel lê torto sem reclamar,
-           ditos na própria planilha antes do upload:
-
-           - matrícula em texto, que vira título de grupo e some com a
-             linha inteira;
-           - matrícula que não existe na BD, que deixa o nome vazio,
-             parte o grupo em dois e manda o resto para um grupo
-             inventado;
-           - entrada em texto, que o motor não lê como hora — a pessoa vê
-             "06:00" na tela e a escala sai sem horário nenhum. Este
-             apareceu no teste com o arquivo recalculado de verdade, não
-             na leitura do código. */
-        formulas.push([r, L + 7,
-          `IF(AND(${A}="",${cEnt}${r}=""),"",`
-          + `IF(ISTEXT(${A}),"Matrícula como TEXTO — o painel vai ler esta linha como título de grupo",`
-          + `IF(AND(${A}<>"",COUNTIF(BD!$B:$B,${A})=0),"Matrícula não está na aba BD — o painel vai ignorar esta linha",`
-          + `IF(COUNTIF(BD!$B:$B,${A})>1,"Matrícula repetida na aba BD",`
-          + `IF(ISTEXT(${cEnt}${r}),"Entrada digitada como TEXTO — o painel vai ler esta linha sem horário",`
-          + `IF(AND(${A}<>"",${cEnt}${r}=""),"Falta o horário de entrada",""))))))`]);
-        horas.push([r, L + 4], [r, L + 5]);
-      }
-    }
+    for (let i = 0; i < quantas; i++, r++) formulasDaLinha(r, { saida: true, funcao: true });
 
     /* No modelo vazio sobram linhas em branco para digitar. Elas não são
        lidas por ninguém — é espaço de trabalho. */

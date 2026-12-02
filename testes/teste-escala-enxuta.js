@@ -50,7 +50,11 @@ function paginaDeTeste() {
     return q;
   } };
 <\/script>
+<script src="../node_modules/xlsx/dist/xlsx.full.min.js"><\/script>
 <script src="../js/escala.js"><\/script>
+<!-- A exportação para preencher monta o arquivo com o mesmo construtor
+     dos modelos de folga; sem ele, o botão não teria o que chamar. -->
+<script src="../js/folgas-modelos.js"><\/script>
 </body></html>`;
 }
 
@@ -1440,6 +1444,204 @@ function paginaDeTeste() {
       /* Na Base o agrupamento não se aplica: sem malha, não há setor. */
       ok(!/>TRIAGEM</.test(r.base),
         'na Base o agrupamento cai em função, porque lá não há posição de onde tirar setor');
+    }
+
+    sec('8z. O espelho do dimensionamento vem antes das pessoas');
+    {
+      /* O fluxo era um só: abrir pelo Gerador trazia o efetivo e casava
+         os horários na mesma ação, e a escala aparecia já povoada. Não
+         havia momento nenhum em que desse para ver o dimensionamento
+         sozinho — era preciso acreditar que os horários na tela eram os
+         do arquivo, sem ter como conferir.
+
+         Agora são dois passos. O primeiro é só o espelho, e não escreve
+         nada: a grade desenha uma linha por posição pedida, com o
+         horário dela, todas vazias. */
+      const r = await page.evaluate(() => {
+        window._escalaFeriados = new Map(); window._escalaDias = new Map();
+        window._escalaColabs = [];                       // ninguém na escala ainda
+        window.eoColabs = new Map();
+        window._escalaGruposVisiveis = null; window._escalaOrdemColuna = null;
+        window._escalaBase = 'GRU'; window._escalaMes = '2026-12';
+        window._escalaCenario = 'dimensionada';
+        window.escalaAplicarFiltroSituacao = (l) => l;
+        window.escalaCarregarMapaDim = () => ({ 'ASG LIMPEZA I': 'Limpeza', 'AUX RAMPA I': 'Auxiliar de Rampa' });
+        // O dimensionamento do mês, como o banco o entrega.
+        window._escalaPosicoesDim = [
+          { funcao: 'ASG LIMPEZA I', entrada: '06:00', saida: '12:00', carga: 180, qtd: 4, setor: 'LIMPEZA' },
+          { funcao: 'ASG LIMPEZA I', entrada: '14:00', saida: '20:00', carga: 180, qtd: 3, setor: 'LIMPEZA' },
+          { funcao: 'AUX RAMPA I',   entrada: '05:00', saida: '08:00', carga: 90,  qtd: 2, setor: 'RAMPA' },
+        ];
+        const html = escalaGradeEnxutaHTML(2026, 12, 31);
+        let posicoes = 0;
+        for (const [, g] of escalaMalhaDoDimensionamento()) for (const [, h] of g) posicoes += h.pedido;
+        return { html, posicoes };
+      });
+
+      ok(r.posicoes === 9, 'as nove posições do dimensionamento foram lidas (4 + 3 + 2) — veio ' + r.posicoes);
+
+      const vagas = (r.html.match(/escala-enx-vaga/g) || []).length;
+      ok(vagas === 9, 'e a grade desenha uma linha por posição, mesmo sem ninguém na escala — veio ' + vagas);
+
+      /* Os horários têm de ser os do arquivo, não um palpite: é isso que
+         a conferência contra o dimensionamento compara. */
+      ok(/06:00/.test(r.html) && /14:00/.test(r.html) && /05:00/.test(r.html),
+        'com os horários do próprio dimensionamento nas linhas');
+
+      ok(/Passo 1/.test(r.html) && /espelhad/.test(r.html),
+        'a faixa diz que este é o primeiro passo e que as posições são o espelho');
+      ok(/Passo 2/.test(r.html) && /escalaAlocarStaffNosHorarios\(\)/.test(r.html),
+        'e oferece o segundo passo como ação separada, não automática');
+
+      /* ENTRADA e SAÍDA existem desde sempre, mas DEPOIS das 31 colunas
+         de dia. Ler o horário de uma posição exigia rolar o mês inteiro
+         e voltar — e a conferência contra o arquivo é linha a linha.
+         Com o horário escondido atrás do mês, o passo 1 não responde a
+         pergunta para a qual ele existe. */
+      const iHorario = r.html.indexOf('>Horário<');
+      const iDia = r.html.indexOf('class="dia');
+      ok(iHorario > 0, 'a Capacity tem uma coluna HORÁRIO própria');
+      ok(iHorario > 0 && iDia > 0 && iHorario < iDia,
+        'e ela vem ANTES das colunas de dia, não depois do mês inteiro');
+      ok(/class="horario dim"[^>]*>05:00<span class="sep">–<\/span>08:00</.test(r.html),
+        'com o par entrada–saída do dimensionamento na mesma célula');
+    }
+
+    sec('8z1. A coluna de horário é só da Capacity');
+    {
+      /* Na Escala Base não existe dimensionamento para espelhar, e uma
+         coluna a mais rouba 106px dos dias. */
+      const base = await page.evaluate(() => {
+        window._escalaCenario = 'planejada';
+        const html = escalaGradeEnxutaHTML(2026, 12, 31);
+        window._escalaCenario = 'dimensionada';
+        return html;
+      });
+      ok(!/>Horário</.test(base), 'a Escala Base não ganha a coluna');
+      ok(!/class="horario/.test(base), 'nem as células dela');
+    }
+
+    sec('8z2. Abrir pelo Gerador não aloca ninguém sozinho');
+    {
+      /* O que trancava o passo único estava no carregamento: a vinda do
+         Gerador disparava a alocação. Se isso voltar, o espelho some de
+         novo e ninguém percebe — a tela fica povoada e parece certa. */
+      const fonte = fs.readFileSync(path.join(BASE, 'js', 'escala.js'), 'utf8');
+      const bloco = /_escalaAplicarDimAoAbrir[\s\S]{0,700}?\n  \}/.exec(fonte);
+      ok(!!bloco, 'o trecho que trata a vinda do Gerador existe');
+      if (bloco) {
+        ok(!/escalaAlocarStaffNosHorarios\(\)/.test(bloco[0]),
+          'e não chama a alocação de staff ao abrir');
+        ok(!/escalaAplicarDimensionamento\(/.test(bloco[0]),
+          'nem o casamento de horários');
+      }
+    }
+
+    sec('8z3. Exportar a Capacity para preencher no Excel');
+    {
+      /* O espelho resolve a conferência na tela; não resolve o trabalho
+         de montar a escala, que acontece no Excel. Antes, a planilha de
+         preenchimento era digitada do zero — e digitar do zero uma
+         malha que o painel conhece é onde nascem a posição a menos e o
+         horário trocado.
+
+         Esta exportação leva a malha para o arquivo. O que ela precisa
+         garantir é que o arquivo seja o ESPELHO: um grupo por aba, uma
+         linha por posição, com o horário que o dimensionamento pede. */
+      const r = await page.evaluate(async () => {
+        window._escalaFeriados = new Map(); window._escalaDias = new Map();
+        window._escalaColabs = []; window.eoColabs = new Map();
+        window._escalaGruposVisiveis = null; window._escalaOrdemColuna = null;
+        window._escalaBase = 'GRU'; window._escalaMes = '2026-12';
+        window._escalaCenario = 'dimensionada';
+        window.escalaAplicarFiltroSituacao = (l) => l;
+        window.escalaCarregarMapaDim = () => ({ 'ASG LIMPEZA I': 'Limpeza', 'AUX RAMPA I': 'Auxiliar de Rampa' });
+        window._escalaPosicoesDim = [
+          { funcao: 'ASG LIMPEZA I', entrada: '06:00', saida: '12:00', carga: 180, qtd: 4, setor: 'LIMPEZA' },
+          { funcao: 'ASG LIMPEZA I', entrada: '14:00', saida: '20:00', carga: 180, qtd: 3, setor: 'LIMPEZA' },
+          { funcao: 'AUX RAMPA I',   entrada: '05:00', saida: '08:00', carga: 90,  qtd: 2, setor: 'RAMPA' },
+        ];
+        window.fgmEfetivoDaBase = async () => ({ pessoas: [
+          { mat: 1001, nome: 'ANA PAULA SOUZA', funcao: 'ASG LIMPEZA I', ch: 180, base: 'GRU' },
+          { mat: 1002, nome: 'BRUNO LIMA COSTA', funcao: 'AUX RAMPA I', ch: 180, base: 'GRU' },
+        ], atualizadoEm: null });
+
+        /* Intercepta a gravação: o que interessa é o workbook, não o
+           download — e um download de verdade não acontece aqui. */
+        let capturado = null, nomeArq = '';
+        const orig = XLSX.writeFile;
+        XLSX.writeFile = (wb, nome) => { capturado = wb; nomeArq = nome; };
+        const msgs = [];
+        const origMsg = window.escalaMsg;
+        window.escalaMsg = (t) => msgs.push(String(t));
+        try {
+          await escalaExportarParaPreencher();
+        } finally { XLSX.writeFile = orig; window.escalaMsg = origMsg; }
+
+        if (!capturado) return { erro: 'nada foi gerado', msgs };
+        const abas = capturado.SheetNames;
+        const conta = {};
+        for (const a of abas) {
+          if (a === 'BD' || a === 'INSTRUÇÕES') continue;
+          const ws = capturado.Sheets[a];
+          let vagas = 0;
+          /* Linha de posição = tem fórmula de nome na coluna B e nada
+             na coluna A. É assim que o arquivo sai do painel. */
+          for (let i = 5; i < 400; i++) if (ws['B' + i] && ws['B' + i].f && !ws['A' + i]) vagas++;
+          conta[a] = vagas;
+        }
+        const bd = capturado.Sheets.BD;
+        return { abas, conta, nomeArq, msgs,
+          bdCabecalho: [bd.A1 && bd.A1.v, bd.B1 && bd.B1.v, bd.C1 && bd.C1.v],
+          bdPrimeiro: bd.C2 && bd.C2.v };
+      });
+
+      ok(!r.erro, 'a exportação gerou um arquivo' + (r.erro ? ` (${r.erro}: ${r.msgs.join(' / ')})` : ''));
+      ok((r.abas || []).includes('Limpeza') && (r.abas || []).includes('Auxiliar de Rampa'),
+        'com uma aba por grupo da tela, não uma aba só');
+      ok((r.abas || []).includes('BD'), 'e a aba BD, que é de onde as fórmulas puxam');
+
+      /* O número é o teste: 4 + 3 posições de Limpeza e 2 de Rampa. Uma
+         posição a menos no arquivo é um buraco na escala que ninguém
+         percebe até o dia da operação. As 20 linhas de folga do fim de
+         cada aba entram na contagem, por isso a conferência é por
+         diferença. */
+      const limpeza = (r.conta || {})['Limpeza'], rampa = (r.conta || {})['Auxiliar de Rampa'];
+      ok(limpeza === 7 + 20, `a aba Limpeza traz as 7 posições mais a folga de 20 (veio ${limpeza})`);
+      ok(rampa === 2 + 20, `a de Rampa traz as 2 mais a folga (veio ${rampa})`);
+
+      ok(/Escala_para_preencher_GRU_2026-12/.test(r.nomeArq || ''),
+        'o nome do arquivo diz a base e o mês');
+      ok((r.bdCabecalho || []).join('|') === 'Base|Matrícula|Nome',
+        'a BD sai com as mesmas colunas do arquivo de cursos');
+      ok(r.bdPrimeiro === 'ANA PAULA SOUZA', 'e com o efetivo da base dentro');
+      ok((r.msgs || []).some((m) => /posi/i.test(m) && /BD/.test(m)),
+        'e a tela diz quantas posições saíram e onde está o efetivo');
+    }
+
+    sec('8z4. Sem dimensionamento não há o que exportar');
+    {
+      /* O arquivo é o espelho da malha. Sem malha, exportar daria uma
+         planilha com abas vazias — pior que não exportar, porque parece
+         que funcionou. */
+      const r = await page.evaluate(async () => {
+        window._escalaPosicoesDim = [];
+        let gerou = false, buscouEfetivo = false;
+        const orig = XLSX.writeFile; XLSX.writeFile = () => { gerou = true; };
+        const origEf = window.fgmEfetivoDaBase;
+        window.fgmEfetivoDaBase = async () => { buscouEfetivo = true; return { pessoas: [] }; };
+        const msgs = []; const origMsg = window.escalaMsg;
+        window.escalaMsg = (t) => msgs.push(String(t));
+        try { await escalaExportarParaPreencher(); }
+        finally { XLSX.writeFile = orig; window.escalaMsg = origMsg; window.fgmEfetivoDaBase = origEf; }
+        return { gerou, msgs, buscouEfetivo };
+      });
+      ok(!r.gerou, 'nada é baixado');
+      ok((r.msgs || []).some((m) => /dimensionamento/i.test(m)), 'e a tela diz por quê');
+      /* A desistência é antes da consulta ao cadastro. Buscar o efetivo
+         de uma base grande para depois descobrir que não há malha é
+         fazer o usuário esperar por um arquivo que não vai existir. */
+      ok(!r.buscouEfetivo, 'e desiste antes de ir buscar o efetivo da base');
     }
 
     sec('9. Nenhum erro de script');

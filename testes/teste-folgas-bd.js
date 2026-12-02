@@ -263,6 +263,59 @@ wb.save(${JSON.stringify(entrada)})
       'e sem culpar a aba BD, que não é escala');
   }
 
+  // ═══════════════════════════════════════════════════════════════════
+  sec('7. Linhas de posição, exportadas da escala online');
+  {
+    /* A posição já sabe o que é: função e horário vêm do
+       dimensionamento e entram como VALOR, porque são exigência da
+       posição e não escolha de quem preenche. O que falta é quem — e
+       isso é fórmula.
+
+       O erro que isto previne é o mais caro de todos aqui: a saída ser
+       recalculada pela CH da pessoa. Uma posição de 06:00 às 12:00 em
+       que entre alguém de 210h viraria 06:00 às 14:00, e a escala
+       deixaria de honrar o dimensionamento sem nenhum aviso. */
+    const wb = FM.construirLivre({
+      ano: 2026, mes0: 11, base: 'GRU', efetivo: EFETIVO, linhasFormula: 5,
+      abas: [{ nome: 'RAMPA', grupos: [{ nome: 'AUX RAMPA I — 06:00 ÀS 12:00', pessoas: [
+        { posicao: true, mat: null, funcao: 'AUX RAMPA I', entrada: '06:00', saida: '12:00' },
+        { posicao: true, mat: null, funcao: 'AUX RAMPA I', entrada: '06:00', saida: '12:00' },
+        { posicao: true, mat: 1003, funcao: 'AUX RAMPA I', entrada: '06:00', saida: '12:00' },
+      ] }] }],
+    });
+    /* A linha 5 é o título do grupo; as posições começam na 6. */
+    const buf = preencherERecalcular(wb, [
+      ['RAMPA', 'A6', '1001'],   // função bate com a da posição
+      ['RAMPA', 'A7', '1002'],   // ASG LIMPEZA numa posição de AUX RAMPA, e 210h
+    ], 'posicoes');
+    const { lido, model } = await lerCom(buf, 'o arquivo exportado da escala');
+
+    eq(cel(lido, 'RAMPA', 'B6'), 'ANA PAULA SOUZA', 'digitar a matrícula na posição traz o nome');
+    eq(cel(lido, 'RAMPA', 'AP6'), 180, 'e a carga horária da pessoa, que é o que define a meta de folgas');
+    eq(cel(lido, 'RAMPA', 'AT6'), 'AUX RAMPA I', 'a função mostrada é a que a POSIÇÃO pede');
+
+    const emps = (model.sheets[0] ? model.sheets[0].blocks[0].groups : []).flatMap((g) => g.emps);
+    const ana = emps.find((e) => e.name === 'ANA PAULA SOUZA');
+    const bruno = emps.find((e) => e.name === 'BRUNO LIMA COSTA');
+    ok(ana && ana.entrada === '06:00' && ana.saida === '12:00', 'o horário é o do dimensionamento');
+    ok(bruno && bruno.saida === '12:00',
+      'e continua sendo, mesmo para quem tem 210h — a posição manda, não a CH');
+    ok(bruno && bruno.ch === 210, 'a CH da pessoa vem junto, para a meta de folgas sair certa');
+
+    /* Pessoa na posição errada: o arquivo fica válido e a escala fica
+       errada. É o tipo de engano que só aparece no dia da operação. */
+    ok(/Função de cadastro/.test(String(cel(lido, 'RAMPA', 'AU7') || '')),
+      'CONFERIR acusa quem foi posto numa posição de outra função');
+    ok(!cel(lido, 'RAMPA', 'AU6'), 'e fica calado quando a função bate');
+
+    eq(cel(lido, 'RAMPA', 'A8'), 1003, 'posição que já tinha gente sai com a matrícula preenchida');
+    eq(cel(lido, 'RAMPA', 'B8'), 'CARLA MENDES', 'e o nome dela aparece pela mesma fórmula');
+
+    /* Posição vazia não pode virar pessoa: sem matrícula, o motor tem de
+       ignorar a linha, não inventar alguém sem nome. */
+    eq(emps.length, 3, 'as três posições com matrícula entraram; as vazias, não');
+  }
+
   limpar();
   console.log('');
   if (fail) { console.log(`\x1b[31m✗ ${fail} falha(s) de ${pass + fail}\x1b[0m`); process.exit(1); }

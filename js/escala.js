@@ -872,15 +872,26 @@ async function escalaRenderGrade(el) {
      Aplicar os horários só faz sentido havendo gente para casar; sem
      ninguém, a tela mostra as posições vazias, que é a informação certa
      naquele momento, em vez de um erro pedindo "Preencher com Staff". */
+  /* DOIS PASSOS, e não um.
+
+     Antes, abrir pelo Gerador fazia tudo de uma vez: trazia o efetivo e
+     casava os horários na mesma ação. O resultado era que a escala
+     aparecia já povoada, e não havia momento nenhum em que desse para
+     ver o dimensionamento sozinho — era preciso acreditar que os
+     horários na tela eram os do arquivo, sem poder conferir.
+
+     Agora o primeiro passo é só o espelho: a grade desenha as posições
+     que o dimensionamento pede, todas vazias, cada uma com o seu
+     horário. É o retrato do arquivo, e não custa nada — as posições já
+     são lidas para montar a grade, nenhuma escrita acontece aqui.
+
+     O segundo passo é o botão "Alocar staff nos horários", que traz as
+     pessoas. Separando, dá para comparar o espelho com o arquivo antes
+     de qualquer pessoa entrar, que é exatamente a conferência que não
+     existia. */
   if (window._escalaAplicarDimAoAbrir && escalaEhCapacity()) {
     window._escalaAplicarDimAoAbrir = false;
-    /* Vindo do Gerador com a escala vazia, o ato é alocar — trazer o
-       efetivo E casar os horários. Só aplicar, como antes, parava no
-       aviso "use Preencher com Staff primeiro", que é mandar a pessoa
-       fazer à mão o passo que o botão existia para fazer. */
-    setTimeout(() => (colabs.length
-      ? escalaAplicarDimensionamento(true)
-      : escalaAlocarStaffNosHorarios()), 0);
+    window._escalaEspelhouAgora = true;      // só para a faixa da primeira vez
   }
   window._escalaDias = new Map((dias||[]).map(d => [`${d.matricula}|${d.dia}`, d]));
 
@@ -923,6 +934,23 @@ async function escalaRenderGrade(el) {
   }
 
   escalaGradeRenderShell(el, ano, mesNum, diasNoMes);
+
+  /* Chegando do Gerador com a escala JÁ povoada, a faixa dos dois passos
+     não aparece — ela só existe na escala vazia. E aí fica a armadilha:
+     os horários na tela são os da alocação ANTERIOR, não os do
+     dimensionamento que acabou de subir. Parecem o espelho e não são.
+     Dizer isso é mais honesto do que deixar a pessoa comparar com o
+     arquivo errado. */
+  if (window._escalaEspelhouAgora) {
+    window._escalaEspelhouAgora = false;
+    const colabsAgora = window._escalaColabs || [];
+    if (colabsAgora.length) {
+      let posicoes = 0;
+      for (const [, g] of escalaMalhaDoDimensionamento()) for (const [, h] of g) posicoes += h.pedido;
+      escalaMsg(`Dimensionamento lido: ${posicoes} posição(ões). Os horários na tela ainda são os da alocação `
+        + `anterior — use "Alocar staff nos horários" para recasar, ou "Limpar colaboradores" para ver o espelho limpo.`);
+    }
+  }
 }
 
 // ── Travar/destravar a escala ──────────────────────────
@@ -1189,6 +1217,11 @@ function escalaGradeRenderShell(el, ano, mesNum, diasNoMes) {
       <div class="escala-ferr-acoes">
         ${escalaBlocoAcoes('Exportar', [
           escalaAcaoItem('sheet', 'Baixar Excel da escala', 'escalaExportarExcel()'),
+          /* Só na Capacity: as posições vêm do dimensionamento, e a
+             Escala Base não tem dimensionamento para espelhar. */
+          ...(escalaEhCapacity()
+            ? [escalaAcaoItem('userPlus', 'Exportar para preencher no Excel', 'escalaExportarParaPreencher()')]
+            : []),
           escalaAcaoItem('upload', 'Importar escala do Excel', `document.getElementById('escala-import-input').click()`, travada),
           escalaAcaoItem('printer', 'Imprimir / PDF', 'escalaImprimir()'),
           escalaAcaoItem('fileExport', 'Exportar para o sistema do DP', 'escalaExportarDP()'),
@@ -3148,13 +3181,28 @@ function escalaGradeEnxutaHTML(ano, mesNum, diasNoMes) {
   const temMalha = escalaEhCapacity() && escalaMalhaDoDimensionamento().size > 0;
   // Capacity com malha e sem ninguém: a grade desenha as posições, e o
   // convite para alocar fica onde a pessoa está olhando.
+  /* A faixa conta os dois passos, com o número que importa em cada um.
+
+     O primeiro já aconteceu — as posições abaixo SÃO o dimensionamento,
+     uma linha por posição, com o horário dela. O segundo é o botão. Dito
+     assim, a tela convida a conferir antes de preencher, que é o ponto
+     de separar os passos. */
   const convite = temMalha && !colabs.length
-    ? `<div class="escala-enx-convite">
-         <span>Nenhum colaborador alocado ainda. As posições abaixo são as que o dimensionamento pede.</span>
+    ? (() => {
+        let posicoes = 0, grupos = 0;
+        for (const [, g] of escalaMalhaDoDimensionamento()) {
+          grupos++;
+          for (const [, h] of g) posicoes += h.pedido;
+        }
+        return `<div class="escala-enx-convite">
+         <span><b>Passo 1 · horários espelhados.</b> As ${posicoes} posição(ões) abaixo, em ${grupos} grupo(s),
+         são exatamente o que o dimensionamento deste mês pede — uma linha por posição, ainda sem ninguém.
+         Confira contra o arquivo antes de preencher.</span>
          <button type="button" class="adh-refresh-btn" onclick="escalaAlocarStaffNosHorarios()"
            style="background:var(--blue);color:#0b0f1a;border:none;font-weight:600"
-           >${escalaIcone('userPlus')}Alocar staff nos horários</button>
-       </div>` : '';
+           >${escalaIcone('userPlus')}Passo 2 · alocar staff nos horários</button>
+       </div>`;
+      })() : '';
   if (!colabs.length && !temMalha) {
     /* Se foi esvaziada de propósito, a tela diz isso. Senão, a pessoa que
        limpou e recarregou fica sem saber se funcionou ou se quebrou. */
@@ -3226,7 +3274,7 @@ function escalaGradeEnxutaHTML(ano, mesNum, diasNoMes) {
     </div>`;
   }
 
-  const NCOLS = 4 + diasNoMes + 5;
+  const NCOLS = 4 + (escalaEhCapacity() ? 1 : 0) + diasNoMes + 5;
 
   /* A grade ocupa a tela inteira, seja qual for o monitor.
 
@@ -3240,9 +3288,28 @@ function escalaGradeEnxutaHTML(ano, mesNum, diasNoMes) {
 
      O número de dias vai num custom property porque é ele que define a
      largura mínima da tabela, e o mês tem 28, 29, 30 ou 31. */
-  let html = convite + `<table class="escala-enx" style="--enx-dias:${diasNoMes}">
+  /* O horário do dimensionamento vem ao lado da função, não no fim da
+     linha.
+
+     ENTRADA e SAÍDA já existiam, mas depois das 31 colunas de dia: para
+     ler o horário de uma posição era preciso rolar o mês inteiro para a
+     direita e depois voltar. Como a Capacity é justamente a tela onde se
+     confere se os horários espelhados batem com o arquivo que subiu,
+     esconder o horário atrás do mês derruba a única pergunta que a tela
+     existe para responder.
+
+     Na Escala Base não entra: lá o horário não vem de dimensionamento
+     nenhum, e uma coluna a mais só espremeria os dias. */
+  const colHora = escalaEhCapacity();
+  /* Não é coluna presa como matrícula e nome: presa teria de carregar um
+     left fixo, e ela vem depois da função, que não é presa — ficaria
+     flutuando por cima da vizinha ao rolar. */
+  const cHora = (conteudo, extra) =>
+    colHora ? `<td class="horario${extra || ''}" style="border:${BORDA}">${conteudo}</td>` : '';
+
+  let html = convite + `<table class="escala-enx${colHora ? ' tem-hora' : ''}" style="--enx-dias:${diasNoMes}">
     <colgroup>
-      <col class="c-mat"><col class="c-nome"><col class="c-fn"><col class="c-ch">
+      <col class="c-mat"><col class="c-nome"><col class="c-fn">${colHora ? '<col class="c-horario">' : ''}<col class="c-ch">
       ${'<col class="c-dia">'.repeat(diasNoMes)}
       <col class="c-sel"><col class="c-sel"><col class="c-folgas"><col class="c-hora"><col class="c-hora">
     </colgroup>
@@ -3250,6 +3317,7 @@ function escalaGradeEnxutaHTML(ano, mesNum, diasNoMes) {
       <th class="escala-enx-fix col-mat">Matrícula</th>
       <th class="escala-enx-fix col-nome">Nome</th>
       <th>Função</th>
+      ${colHora ? '<th class="n" title="Horário que o dimensionamento pede para esta posição">Horário</th>' : ''}
       <th class="n">CH</th>`;
   for (let d = 1; d <= diasNoMes; d++) {
     const dow = new Date(ano, mesNum - 1, d).getDay();
@@ -3349,6 +3417,7 @@ function escalaGradeEnxutaHTML(ano, mesNum, diasNoMes) {
         <td class="escala-enx-fix col-mat" style="border:${BORDA}"></td>
         <td class="escala-enx-fix col-nome rot" style="border:${BORDA}">Trabalhando por dia</td>
         <td class="fn" style="border:${BORDA}"></td>
+        ${cHora('')}
         <td class="n ch" style="border:${BORDA}">${gente.length}</td>
         ${celulas}
         <td class="n sel" style="border:${BORDA}"></td>
@@ -3381,6 +3450,7 @@ function escalaGradeEnxutaHTML(ano, mesNum, diasNoMes) {
           onblur="escalaVagaCommit(this)"></span></td>
         <td class="escala-enx-fix col-nome nome vazia" style="border:${BORDA}">— posição sem colaborador —</td>
         <td class="fn" style="border:${BORDA}" title="${escalaEscapeAttr(v.funcao || grupo)}">${escalaEscapeAttr(v.funcao || grupo)}</td>
+        ${cHora(`${escalaEscapeAttr(v.entrada || '--:--')}<span class="sep">–</span>${escalaEscapeAttr(v.saida || '--:--')}`, ' dim')}
         <td class="n ch" style="border:${BORDA}">${v.jornada ? v.jornada + 'H' : '—'}</td>
         ${(() => {
           /* As células de dia saem com a MESMA estrutura das de uma
@@ -3441,6 +3511,11 @@ function escalaGradeEnxutaHTML(ano, mesNum, diasNoMes) {
           onblur="escalaMatCommit(this)">${escalaEscapeAttr(c.matricula)}</span></td>
         <td class="escala-enx-fix col-nome nome" style="border:${BORDA}" title="${escalaEscapeAttr(c.nome || '')}">${escalaEscapeAttr(c.nome || '')}</td>
         <td class="fn" style="border:${BORDA}" title="${escalaEscapeAttr(funcao)}">${escalaEscapeAttr(funcao)}</td>
+        ${cHora(
+          entrada || saida
+            ? `${escalaEscapeAttr(entrada || '--:--')}<span class="sep">–</span>${escalaEscapeAttr(saida || '--:--')}`
+            : '<span class="vazio">sem horário</span>',
+          entrada || saida ? '' : ' nulo')}
         <td class="n ch" style="border:${BORDA}">${ch ? ch + 'H' : '—'}</td>`;
 
       for (let d = 1; d <= diasNoMes; d++) {
@@ -8349,7 +8424,8 @@ async function escalaExecutarAplicacaoDim(posicoes, mapa) {
     resumo.push(``, `GENTE SEM POSIÇÃO (fica SEM horário na Capacity):`);
     sobrando.slice(0, 8).forEach(([g, n]) => resumo.push(`   ${g}: ${n} pessoa(s)`));
     if (sobrando.length > 8) resumo.push(`   ...e mais ${sobrando.length - 8} grupo(s)`);
-    resumo.push(`   A Capacity só mostra horário do dimensionamento — sem posição, sem horário.`);
+    resumo.push(`   É efetivo que já está no painel e o dimensionamento deste mês não pede:`);
+    resumo.push(`   fica na escala, visível, mas SEM horário — a Capacity só mostra horário da malha.`);
   }
 
   resumo.push(``, `Confirma?`);
@@ -8400,11 +8476,19 @@ async function escalaExecutarAplicacaoDim(posicoes, mapa) {
     });
 
     escalaGradeAtualiza();
-    const aviso = descobertos.length
-      ? ` ${descobertos.length} horário(s) sem fechar — veja no console.`
-      : (resultado.enxertos.length ? ` ${resultado.enxertos.length} enxerto(s) de jornada — veja no console.` : '');
+    /* Os dois lados da conferência vão no aviso, porque são as duas
+       perguntas que a pessoa faz depois de aplicar: faltou gente para
+       algum horário, e sobrou gente sem horário. O número de quem ficou
+       sem é o de quem realmente ficou — conta o efetivo inteiro, não só
+       os grupos listados no resumo. */
+    const semHorario = colabs.filter(c => !comPosicao.has(c.matricula)).length;
+    const partes = [];
+    if (descobertos.length) partes.push(`${descobertos.length} horário(s) sem fechar`);
+    if (resultado.enxertos.length) partes.push(`${resultado.enxertos.length} enxerto(s) de jornada`);
+    if (semHorario) partes.push(`${semHorario} pessoa(s) sem horário`);
+    const aviso = partes.length ? ` ${partes.join(', ')} — veja no console.` : '';
     escalaMsg(`${resultado.atribuicoes.length} horário(s) aplicados do dimensionamento.` + aviso,
-      descobertos.length ? 'aviso' : 'ok');
+      descobertos.length || semHorario ? 'aviso' : 'ok');
     if (descobertos.length || resultado.enxertos.length) {
       console.log(['[escala/dimensionamento] conferência por horário:',
         ...resultado.porHorario.map((h) =>
@@ -9047,4 +9131,133 @@ function escalaExportarTelaExcel() {
   XLSX.utils.book_append_sheet(wb, ws, 'Escala');
   XLSX.writeFile(wb, `${ESCALA_TITULO().replace(/\s+/g, '_')}_${base}_${mes}.xlsx`);
   escalaMsg(`Arquivo baixado: ${colabs.length} pessoa(s) em ${porGrupo.size} grupo(s), com filtro pronto.`);
+}
+
+/* ═══════════════════════════════════════════════════════════════════════
+   Exportar a Capacity para preencher no Excel
+
+   A tela mostra o que o dimensionamento pede: uma linha por posição, com
+   função e horário, à espera de gente. Quem monta a escala costuma fazer
+   essa parte no Excel, em cima de uma planilha que alguém digitou do
+   zero — e digitar do zero uma malha que o painel já conhece é onde
+   nascem as posições a menos e os horários trocados.
+
+   Esta exportação entrega a mesma malha em arquivo: os grupos viram
+   abas, cada posição vira uma linha com o seu horário, e a aba BD traz o
+   efetivo ativo da base. Preencher é digitar a matrícula; o nome e a
+   carga horária aparecem sozinhos, puxados da BD.
+
+   O arquivo sai no formato que o Gerenciador de Folgas lê. A única
+   diferença visível em relação à tela é a ordem das colunas: função,
+   horário e CH ficam à DIREITA dos dias, porque o motor de folgas exige
+   os dias a partir da coluna C. Reproduzir a tela coluna por coluna
+   daria um arquivo bonito que o gerador recusaria — e o único destino
+   de uma escala preenchida é o gerador.
+   ═══════════════════════════════════════════════════════════════════════ */
+async function escalaExportarParaPreencher() {
+  if (typeof XLSX === 'undefined') { escalaMsg('Biblioteca de Excel não carregou — recarregue a página.', true); return; }
+  if (typeof FolgaModelos === 'undefined' || typeof fgmEfetivoDaBase !== 'function') {
+    escalaMsg('O módulo de modelos não carregou — recarregue a página.', true); return;
+  }
+  const base = window._escalaBase, mes = window._escalaMes;
+  if (!base || !mes) { escalaMsg('Escolha a base e o mês antes de exportar.', true); return; }
+
+  const malhaPorGrupo = escalaMalhaDoDimensionamento();
+  if (!malhaPorGrupo.size) {
+    escalaMsg('Esta escala não tem dimensionamento carregado para o mês — é dele que saem as posições.', true);
+    return;
+  }
+
+  const [ano, mesNum] = mes.split('-').map(Number);
+  const D = new Date(ano, mesNum, 0).getDate();
+
+  escalaMsg('Montando o arquivo — buscando o efetivo da base…');
+  let efetivo = [];
+  try {
+    efetivo = (await fgmEfetivoDaBase(base)).pessoas || [];
+  } catch (e) {
+    /* Sem a BD o arquivo ainda serve para conferir a malha, mas não
+       serve para preencher: as fórmulas não teriam de onde puxar. Vale
+       mais avisar e parar do que entregar um arquivo que não faz o que
+       o botão prometeu. */
+    escalaMsg(`Não consegui buscar o efetivo da base (${e.message || e}). Sem ele o arquivo não se preenche sozinho.`, true);
+    return;
+  }
+
+  /* Quem já está alocado entra com a matrícula preenchida.
+
+     Você pediu a escala "sem colaboradores", e hoje ela está vazia. No
+     mês em que não estiver, exportar em branco apagaria trabalho já
+     feito — então a regra é a mesma da tela: a posição mostra quem
+     está nela, e fica vazia quando não há ninguém.
+
+     O casamento entre pessoa e posição é pelo horário de entrada, que é
+     o mesmo critério que a tela usa para contar vaga vazia. */
+  const todos = escalaColabsOrdenados(ano, mesNum, D);
+  const genteDoGrupo = new Map();
+  for (const c of todos) {
+    const g = escalaFuncaoGrupoDoColab(c).label || 'Sem função';
+    if (!genteDoGrupo.has(g)) genteDoGrupo.set(g, []);
+    genteDoGrupo.get(g).push(c);
+  }
+
+  const abas = [];
+  let posicoes = 0, comGente = 0;
+  for (const [grupo, malha] of malhaPorGrupo) {
+    /* Uma fila de candidatos por horário de entrada. Cada posição puxa
+       da fila do seu horário; o que sobrar na fila é gente alocada num
+       horário que o dimensionamento não pede mais, e fica de fora. */
+    const fila = new Map();
+    for (const c of genteDoGrupo.get(grupo) || []) {
+      const e = escalaEntradaEfetivaDoColab(c, ano, mesNum, D);
+      if (!e) continue;
+      if (!fila.has(e)) fila.set(e, []);
+      fila.get(e).push(c);
+    }
+
+    const grupos = [];
+    for (const [, h] of malha) {
+      const quantas = (h.pedido || 0) + (h.extra || 0);
+      if (!quantas) continue;
+      const funcao = h.funcao || [...(h.funcoes || [])][0] || '';
+      const pessoas = [];
+      for (let i = 0; i < quantas; i++) {
+        const c = (fila.get(h.entrada) || []).shift();
+        if (c) comGente++;
+        posicoes++;
+        pessoas.push({
+          posicao: true,
+          mat: c ? c.matricula : null,
+          funcao, entrada: h.entrada, saida: h.saida,
+        });
+      }
+      grupos.push({
+        nome: `${String(funcao || 'SEM FUNÇÃO').toUpperCase()}${h.entrada ? ` — ${h.entrada} ÀS ${h.saida || '--:--'}` : ''}`,
+        pessoas,
+      });
+    }
+    if (grupos.length) {
+      abas.push({
+        nome: grupo, titulo: grupo, grupos,
+        /* Uma folga curta no fim de cada aba, para quem precisar
+           acrescentar alguém que o dimensionamento não previu. Curta de
+           propósito: o grosso das linhas tem de ser posição de verdade,
+           senão o arquivo deixa de ser o espelho da malha. */
+        linhasFormula: 20,
+      });
+    }
+  }
+
+  if (!abas.length) { escalaMsg('O dimensionamento deste mês não pede nenhuma posição.', true); return; }
+
+  const wb = FolgaModelos.construirLivre({
+    ano, mes0: mesNum - 1, base, abas, efetivo,
+    subtitulo: `${base} · ${typeof adhMonthLabel === 'function' ? adhMonthLabel(mes) : mes} · posições do dimensionamento`,
+  });
+  XLSX.writeFile(wb, `Escala_para_preencher_${base}_${mes}.xlsx`);
+
+  const semPosicao = todos.length - comGente;
+  escalaMsg(`Arquivo baixado: ${posicoes} posição(ões) em ${abas.length} aba(s), ${comGente} já com gente.`
+    + ` Na planilha, digite a matrícula e o nome aparece — o efetivo da base está na aba BD.`
+    + (semPosicao > 0 ? ` ${semPosicao} pessoa(s) da escala não entraram: não têm posição no dimensionamento deste mês.` : ''));
 }
