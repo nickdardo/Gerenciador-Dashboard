@@ -1,0 +1,270 @@
+/* =====================================================================
+   teste-folgas-bd.js — a aba BD, as fórmulas e o que o painel entende
+
+   A mecânica aqui é: a pessoa digita a matrícula na coluna A e o nome, a
+   carga horária e a função aparecem, puxados da aba BD por PROCV. Isso
+   só funciona porque o Excel grava o RESULTADO da fórmula junto com a
+   fórmula, e é esse resultado que o motor lê — ele não sabe nem que
+   havia fórmula.
+
+   Testar isso lendo o que o gerador escreveu não provaria nada: a
+   fórmula pode estar sintaticamente perfeita e devolver a coluna errada,
+   somar a jornada errada, ou não disparar o alarme quando devia. Então
+   esta suíte faz a viagem inteira:
+
+     1. gera o modelo com a aba BD;
+     2. preenche como o usuário preencheria (openpyxl);
+     3. RECALCULA de verdade, com o LibreOffice headless;
+     4. entrega ao FolgaEngine de verdade e confere o que ele entendeu.
+
+   O passo 3 é o que dá valor ao resto. Sem ele, estaríamos conferindo
+   texto de fórmula.
+
+   Precisa de: python3 com openpyxl, e soffice no PATH. Faltando
+   qualquer um, a suíte se pula em vez de mentir que passou.
+
+   Rodar:  node testes/teste-folgas-bd.js
+   ===================================================================== */
+
+'use strict';
+
+const path = require('path');
+const fs = require('fs');
+const os = require('os');
+const { execFileSync, spawnSync } = require('child_process');
+
+const BASE = path.join(__dirname, '..');
+const SHEETJS = path.join(BASE, 'node_modules', 'xlsx', 'dist', 'xlsx.full.min.js');
+
+let pass = 0, fail = 0;
+const ok = (c, m) => { if (c) pass++; else { fail++; console.log('   \x1b[31m✗\x1b[0m ' + m); } };
+const eq = (a, b, m) => ok(a === b, m + '  (esperado ' + JSON.stringify(b) + ', veio ' + JSON.stringify(a) + ')');
+const sec = (t) => console.log('\n\x1b[36m── ' + t + '\x1b[0m');
+
+const temCmd = (c) => spawnSync('sh', ['-c', `command -v ${c}`]).status === 0;
+const temPy = () => spawnSync('python3', ['-I', '-c', 'import openpyxl']).status === 0;
+
+(async () => {
+  if (!fs.existsSync(SHEETJS)) { console.log('\x1b[33m⚠ SheetJS não instalado — suíte pulada.\x1b[0m'); process.exit(0); }
+  if (!temCmd('soffice')) { console.log('\x1b[33m⚠ LibreOffice (soffice) não encontrado — suíte pulada.\x1b[0m'); process.exit(0); }
+  if (!temPy()) { console.log('\x1b[33m⚠ python3 com openpyxl não encontrado — suíte pulada.\x1b[0m'); process.exit(0); }
+
+  global.XLSX = require(SHEETJS.replace(/\.min\.js$/, '.min.js'));
+  const XLSX = global.XLSX;
+  const FM = require(path.join(BASE, 'js', 'folgas-modelos.js'));
+  const E = require(path.join(BASE, 'js', 'folgas-engine.js'));
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'folgas-bd-'));
+  const limpar = () => { try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (_) {} };
+
+  const EFETIVO = [
+    { mat: 1001, nome: 'ANA PAULA SOUZA',  funcao: 'AUX RAMPA I',   ch: 180, base: 'GRU' },
+    { mat: 1002, nome: 'BRUNO LIMA COSTA', funcao: 'ASG LIMPEZA I', ch: 210, base: 'GRU' },
+    { mat: 1003, nome: 'CARLA MENDES',     funcao: 'ASG LIMPEZA I', ch: 180, base: 'GRU' },
+  ];
+
+  /* Preenche a planilha como o usuário preencheria e manda o LibreOffice
+     calcular. `edicoes` é uma lista de [aba, célula, valor-python]. */
+  function preencherERecalcular(wb, edicoes, nome) {
+    const entrada = path.join(tmp, nome + '.xlsx');
+    /* `writeFile` do bundle de navegador não enxerga o sistema de
+       arquivos; gravar pelo Node é o caminho que não depende disso. */
+    fs.writeFileSync(entrada, Buffer.from(XLSX.write(wb, { bookType: 'xlsx', type: 'array' })));
+    const py = path.join(tmp, nome + '.py');
+    fs.writeFileSync(py, `import openpyxl, datetime
+wb = openpyxl.load_workbook(${JSON.stringify(entrada)})
+${edicoes.map(([aba, cel, val]) => `wb[${JSON.stringify(aba)}][${JSON.stringify(cel)}] = ${val}`).join('\n')}
+wb.save(${JSON.stringify(entrada)})
+`);
+    /* -I: o script lê um arquivo que nós mesmos geramos, mas o diretório
+       dele é temporário e compartilhado — sem isolamento, um módulo
+       plantado ali entraria no lugar do openpyxl. */
+    execFileSync('python3', ['-I', py], { stdio: 'pipe' });
+
+    const saida = path.join(tmp, 'calc-' + nome);
+    fs.mkdirSync(saida, { recursive: true });
+    /* O openpyxl grava a fórmula e APAGA o valor em cache. O LibreOffice,
+       sem cache para exibir, é obrigado a calcular — é esse cálculo que
+       estamos conferindo. */
+    execFileSync('soffice', ['--headless', '--norestore', '--convert-to', 'xlsx', '--outdir', saida, entrada],
+      { stdio: 'pipe', timeout: 180000 });
+    return fs.readFileSync(path.join(saida, path.basename(entrada)));
+  }
+
+  /* Quando o motor recusa o arquivo inteiro, a falha interessa como
+     linha de teste, não como stack trace: um arquivo irreconhecível é
+     exatamente o sintoma de que as fórmulas pararam de produzir nome, e
+     quem lê a saída precisa ver isso dito, não um throw. */
+  const lerCom = async (buf, oque) => {
+    const lido = await E.loadWorkbook(new Uint8Array(buf));
+    try {
+      return { lido, model: E.buildModel(lido) };
+    } catch (e) {
+      ok(false, `${oque || 'o arquivo'} devia ser legível pelo motor — ${e.message}`);
+      return { lido, model: { sheets: [], diag: e.diagnostico || [], estrutura: [] } };
+    }
+  };
+  const cel = (lido, aba, ref) => lido.sheets.find((s) => s.name === aba)?.cells.get(ref);
+
+  // ═══════════════════════════════════════════════════════════════════
+  sec('1. A aba BD vem com o efetivo e não é lida como escala');
+  {
+    const wb = FM.construir('grupos', { ano: 2026, mes0: 11, base: 'GRU', efetivo: EFETIVO });
+    ok(wb.SheetNames.includes('BD'), 'o arquivo tem a aba BD');
+    /* Com uma pessoa digitada, para o arquivo ser uma escala válida —
+       sem ninguém o motor recusa o arquivo inteiro, e aí não dá para
+       perguntar o que ele achou da BD. */
+    const buf = preencherERecalcular(wb, [
+      ['ESCALA', 'A5', '1001'], ['ESCALA', 'AR5', 'datetime.time(6, 0)'],
+    ], 'comBD');
+    const { model } = await lerCom(buf, 'o modelo com a BD preenchida');
+
+    ok(!model.sheets.some((s) => s.name === 'BD'), 'o motor não a trata como aba de escala');
+    /* Antes ela caía no diagnóstico como "aba sem a linha dos dias" — e o
+       diagnóstico é o que a pessoa lê quando NENHUMA aba serve. Mandar
+       procurar defeito na BD, no meio de um erro de verdade, é o tipo de
+       ruído que faz o erro verdadeiro passar batido. */
+    ok(!(model.diag || []).some((d) => d.aba === 'BD'), 'nem a cita no diagnóstico');
+  }
+
+  // ═══════════════════════════════════════════════════════════════════
+  sec('2. Digitar a matrícula preenche o resto');
+  let model2, lido2;
+  {
+    const wb = FM.construir('grupos', { ano: 2026, mes0: 11, base: 'GRU', efetivo: EFETIVO });
+    const AP = FM.colLetra(FM.COL_CH), ENT = 'AR';
+    const buf = preencherERecalcular(wb, [
+      ['ESCALA', 'A5', '1001'], ['ESCALA', 'AR5', 'datetime.time(6, 0)'],
+      ['ESCALA', 'A6', '1002'], ['ESCALA', 'AR6', 'datetime.time(22, 0)'],
+    ], 'preenchido');
+    const r = await lerCom(buf, 'o modelo com duas matrículas digitadas'); model2 = r.model; lido2 = r.lido;
+
+    eq(cel(lido2, 'ESCALA', 'B5'), 'ANA PAULA SOUZA', 'o nome veio da BD pela matrícula');
+    eq(cel(lido2, 'ESCALA', 'AP5'), 180, 'a carga horária também, e como número');
+    eq(cel(lido2, 'ESCALA', 'AT5'), 'AUX RAMPA I', 'e a função, na coluna de referência');
+
+    const emps = (model2.sheets[0] ? model2.sheets[0].blocks[0].groups : []).flatMap((g) => g.emps);
+    eq(emps.length, 2, 'o motor leu as duas linhas como pessoas');
+    eq(emps[0] && emps[0].name, 'ANA PAULA SOUZA', 'com o nome que a fórmula produziu');
+    eq(emps[0] && emps[0].ch, 180, 'e a CH que define a meta de folgas do mês');
+    ok(!cel(lido2, 'ESCALA', 'AU5'), 'linha sem problema não escreve nada em CONFERIR');
+  }
+
+  sec('2b. A saída sai da jornada da carga horária');
+  {
+    /* 180h são 6 horas de jornada; 210h são 7 mais uma de intervalo. A
+       volta do relógio precisa fechar: quem entra às 22:00 com 210h sai
+       às 06:00 do dia seguinte, não às 30:00. */
+    const emps = (model2.sheets[0] ? model2.sheets[0].blocks[0].groups : []).flatMap((g) => g.emps);
+    if (!emps.length) ok(false, 'sem pessoas lidas, não dá para conferir horário');
+    eq(emps[0] && emps[0].entrada, '06:00', 'entrada de quem tem 180h');
+    eq(emps[0] && emps[0].saida, '12:00', 'e a saída seis horas depois');
+    eq(emps[1] && emps[1].entrada, '22:00', 'entrada da madrugada com 210h');
+    eq(emps[1] && emps[1].saida, '06:00', 'sai às 06:00 — sete horas mais o intervalo, virando o dia');
+  }
+
+  // ═══════════════════════════════════════════════════════════════════
+  sec('3. Os três estados que o painel lia calado');
+  let model3;
+  {
+    const wb = FM.construir('grupos', { ano: 2026, mes0: 11, base: 'GRU', efetivo: EFETIVO });
+    /* A ordem das linhas importa para medir o estrago: a matrícula em
+       texto só vira rótulo de alguém se vier gente LOGO ABAIXO dela, e a
+       linha sem nome só parte o grupo se houver grupo aberto. Então o
+       arranjo imita o que acontece de verdade numa lista digitada. */
+    const buf = preencherERecalcular(wb, [
+      ['ESCALA', 'A5', '1001'], ['ESCALA', 'AR5', 'datetime.time(6, 0)'],
+      ['ESCALA', 'A6', "'0001003'"],                          // matrícula colada como texto
+      ['ESCALA', 'A7', '1002'], ['ESCALA', 'AR7', 'datetime.time(8, 0)'],
+      ['ESCALA', 'A8', '9999'],                               // não existe na BD
+      ['ESCALA', 'A9', '1003'], ['ESCALA', 'AR9', "'14:00'"], // entrada como texto
+    ], 'ruins');
+    const r = await lerCom(buf, 'o modelo com as linhas problemáticas'); model3 = r.model;
+    const L = r.lido;
+
+    /* Primeiro o alarme NA PLANILHA, que é a defesa que age antes do
+       upload: a pessoa lê e corrige sem precisar subir nada. */
+    ok(/TEXTO/.test(String(cel(L, 'ESCALA', 'AU6') || '')),
+      'CONFERIR acusa a matrícula em texto na própria planilha');
+    ok(/não está na aba BD/.test(String(cel(L, 'ESCALA', 'AU8') || '')),
+      'e a matrícula que não existe na BD');
+    ok(/Entrada digitada como TEXTO/.test(String(cel(L, 'ESCALA', 'AU9') || '')),
+      'e a entrada que virou texto');
+
+    /* Depois o relato NO PAINEL, para quem subiu assim mesmo. */
+    const tipos = (model3.estrutura || []).map((e) => e.tipo);
+    ok(tipos.includes('matricula-texto'), 'o painel relata a matrícula em texto');
+    ok(tipos.includes('sem-nome'), 'relata a matrícula que não achou nome');
+    ok(tipos.includes('entrada-texto'), 'e relata a entrada que ele não conseguiu ler como hora');
+    const linhas = (model3.estrutura || []).map((e) => e.linha);
+    ok(linhas.includes(6) && linhas.includes(8) && linhas.includes(9),
+      'dizendo em que linha cada uma está — sem isso não dá para corrigir');
+  }
+
+  sec('3b. O estrago que esses estados causam, medido');
+  {
+    /* Não é teoria: a matrícula em texto vira título de grupo e a linha
+       some; a matrícula sem nome parte o grupo em dois. Este teste
+       existe para que o dia em que o motor mudar de comportamento aqui
+       seja um dia em que alguém escolheu mudar. */
+    const grupos = model3.sheets[0] ? model3.sheets[0].blocks[0].groups : [];
+    const nomes = grupos.map((g) => g.name);
+    ok(nomes.some((n) => /0001003/.test(n)),
+      'a matrícula em texto virou mesmo nome de grupo');
+    ok(grupos.length > 1, 'e a linha sem nome partiu o bloco em mais de um grupo');
+    const emps = grupos.flatMap((g) => g.emps);
+    ok(!emps.some((e) => String(e.mat) === '0001003'),
+      'a pessoa da linha em texto não está na escala — é o que o alarme evita');
+    const carla = emps.find((e) => e.name === 'CARLA MENDES');
+    ok(carla && !carla.entrada, 'e quem digitou a entrada como texto ficou sem horário');
+  }
+
+  // ═══════════════════════════════════════════════════════════════════
+  sec('4. Matrícula que não está na BD não inventa ninguém');
+  {
+    /* Sem o SEERRO, o PROCV devolveria #N/A, o motor leria a string
+       "#ERR" como NOME e a linha viraria uma pessoa chamada #ERR —
+       recebendo folgas, domingo e meta de mês. */
+    const emps = (model3.sheets[0] ? model3.sheets[0].blocks[0].groups : []).flatMap((g) => g.emps);
+    ok(!emps.some((e) => /ERR|N\/A/i.test(String(e.name || ''))),
+      'ninguém entrou na escala com nome de erro de fórmula');
+  }
+
+  // ═══════════════════════════════════════════════════════════════════
+  sec('5. Linhas prontas para digitar');
+  {
+    /* Linha inserida no fim de um bloco não herda fórmula: quem digitar
+       a matrícula ali não vê nome nenhum e não entende por quê. Por isso
+       o modelo sai com folga sobre o efetivo. */
+    ok(FM.linhasParaDigitar(0) >= 60, 'base vazia ainda sai com linhas para digitar');
+    ok(FM.linhasParaDigitar(300) > 300, 'e uma base de 300 sai com mais de 300');
+    ok(FM.linhasParaDigitar(100000) <= 2000, 'com teto, para o arquivo não ficar impossível de abrir');
+
+    const wb = FM.construir('enxuto', { ano: 2026, mes0: 11, base: 'GRU', efetivo: EFETIVO });
+    const ws = wb.Sheets.ESCALA;
+    let comFormula = 0;
+    for (let r = 5; r < 200; r++) if (ws['B' + r] && ws['B' + r].f) comFormula++;
+    ok(comFormula >= 60, `as linhas saem com a fórmula já esticada (${comFormula})`);
+    ok(ws.B5 && ws.B5.v === '', 'e com o resultado em cache vazio, para o arquivo nascer coerente');
+  }
+
+  // ═══════════════════════════════════════════════════════════════════
+  sec('6. Um arquivo intocado continua legível');
+  {
+    /* O caso de quem baixa e sobe sem preencher: não pode explodir, tem
+       de dizer que não há ninguém. */
+    const wb = FM.construir('enxuto', { ano: 2026, mes0: 11, base: 'GRU', efetivo: EFETIVO });
+    const bytes = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+    let erro = null, model = null;
+    try { model = E.buildModel(await E.loadWorkbook(bytes)); } catch (e) { erro = e; }
+    ok(!!erro, 'sem ninguém digitado, o motor recusa o arquivo em vez de gerar escala vazia');
+    ok(erro && /Nenhuma aba de escala/.test(erro.message), 'com a mensagem de sempre');
+    ok(erro && !(erro.diagnostico || []).some((d) => d.aba === 'BD'),
+      'e sem culpar a aba BD, que não é escala');
+  }
+
+  limpar();
+  console.log('');
+  if (fail) { console.log(`\x1b[31m✗ ${fail} falha(s) de ${pass + fail}\x1b[0m`); process.exit(1); }
+  console.log(`\x1b[32m✓ ${pass} verificações passaram\x1b[0m`);
+})().catch((e) => { console.error(e); process.exit(1); });

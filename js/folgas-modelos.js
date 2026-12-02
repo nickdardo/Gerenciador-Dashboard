@@ -70,6 +70,14 @@
     return ((ini * 1440 + regra.jornada * 60 + intervalo) % 1440) / 1440;
   }
 
+  /* A1 de uma coluna. As fórmulas precisam escrever referências, e
+     referência se escreve em letra. */
+  function colLetra(n) {
+    let s = '';
+    while (n > 0) { const m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26); }
+    return s;
+  }
+
   const COL_CH = 50;        // a tabela de CH mora longe da grade, à direita
   const DIAS_PREV = 7;      // rabicho do mês anterior: histórico de sequência
 
@@ -78,13 +86,14 @@
   /* `grupos` é [{ nome, pessoas: [{ mat, nome, ch, entrada, equipe, vaga }] }].
      Grupo sem nome não gera linha de rótulo — é o caso do modelo enxuto,
      em que o bloco inteiro é um grupo só e o título da aba já o nomeia. */
-  function montarAba({ titulo, subtitulo, ano, mes0, grupos, exemplo }) {
+  function montarAba({ titulo, subtitulo, ano, mes0, grupos, exemplo, linhasFormula }) {
     const D = diasNoMes(ano, mes0);
     const prim = serialDe(ano, mes0, 1);
 
     const celulas = new Map();                    // "r,c" -> valor
     const datas = [];                             // células com formato de data
     const horas = [];                             // células com formato de hora
+    const formulas = [];                          // [r, c, fórmula] — resolvidas pelo Excel
     const set = (r, c, v) => { if (v !== null && v !== undefined && v !== '') celulas.set(r + ',' + c, v); };
 
     const HDR = 3, LINHA_DATA = 4;
@@ -126,6 +135,22 @@
     set(HDR, L + 4, 'HORÁRIO');
     set(LINHA_DATA, L + 4, 'ENTRADA');
     set(LINHA_DATA, L + 5, 'SAÍDA');
+
+    /* Duas colunas que o motor não lê.
+
+       FUNÇÃO é referência de quem monta: é por ela que se decide em que
+       grupo a pessoa entra, e sem ela seria preciso consultar a aba BD a
+       cada linha. CONFERIR é o alarme — diz, na própria planilha, quando
+       a linha vai confundir o painel.
+
+       Ficam à direita de SAÍDA de propósito. O motor varre as colunas
+       depois dos dias procurando cabeçalhos conhecidos e uma coluna que
+       pareça aniversário; texto não parece data, então estas duas passam
+       despercebidas, que é o que se quer. ENTRADA e SAÍDA precisam
+       continuar vizinhas — o motor acha a saída como "a coluna seguinte
+       à entrada" —, e por isso as novas vêm depois, nunca no meio. */
+    set(LINHA_DATA, L + 6, 'FUNÇÃO');
+    set(LINHA_DATA, L + 7, 'CONFERIR');
 
     // Tabela de CH, longe da grade para não disputar colunas com ela.
     set(1, COL_CH, 'CH');
@@ -190,11 +215,119 @@
       r++;                                        // uma linha de respiro
     }
 
+    /* As linhas que se preenchem sozinhas.
+
+       Aqui está a mecânica inteira: a pessoa digita a matrícula na
+       coluna A e o nome, a carga horária e a função aparecem, puxados da
+       aba BD. O horário continua à mão, porque é decisão de operação e
+       não existe em cadastro nenhum — só a saída é sugerida a partir da
+       jornada da CH, e pode ser sobrescrita.
+
+       Toda fórmula sai com o valor já em cache (vazio), e não só com a
+       fórmula. A diferença importa: o motor lê o VALOR das células, não
+       a fórmula, e um arquivo em que o leitor não recalculou traria
+       nomes em branco — que é justamente o estado que corta grupo. Com o
+       cache escrito, o arquivo já nasce coerente: entrada vazia,
+       resultado vazio. Quando a matrícula é digitada, quem recalcula é o
+       Excel, na hora. */
+    const quantas = Number(linhasFormula) || 0;
+    if (quantas > 0) {
+      const chIni = colLetra(COL_CH), chFim = colLetra(COL_CH + 2);
+      const faixaCH = `$${chIni}$2:$${chFim}$7`;
+      /* A matrícula é a 1ª coluna da faixa procurada, como o PROCV exige:
+         na BD ela é a coluna B, então a faixa começa em B. */
+      const BD = 'BD!$B:$G';
+      const busca = (lin, col) => `IFERROR(VLOOKUP($A${lin},${BD},${col},FALSE),"")`;
+      for (let i = 0; i < quantas; i++, r++) {
+        const A = `$A${r}`;
+        const cEnt = colLetra(L + 4), cCH = colLetra(L + 2);
+        formulas.push([r, 2,     `IF(${A}="","",${busca(r, 2)})`]);                       // NOME
+        formulas.push([r, L + 2, `IF(${A}="","",${busca(r, 4)})`]);                       // CARGA HORARIA
+        formulas.push([r, L + 6, `IF(${A}="","",${busca(r, 3)})`]);                       // FUNÇÃO
+        /* Saída = entrada + jornada da CH, com uma hora de intervalo a
+           partir de 210h — a mesma regra de escalaSaidaCalculada. MOD
+           fecha a volta do relógio para quem entra às 22:00. */
+        formulas.push([r, L + 5,
+          `IF(OR(${A}="",${cEnt}${r}=""),"",`
+          + `MOD(${cEnt}${r}+(IFERROR(VLOOKUP(${cCH}${r},${faixaCH},3,FALSE),0)`
+          + `+IF(N(${cCH}${r})>=210,1,0))/24,1))`]);
+        /* O alarme.
+
+           Aqui estão os estados que o painel lê torto sem reclamar,
+           ditos na própria planilha antes do upload:
+
+           - matrícula em texto, que vira título de grupo e some com a
+             linha inteira;
+           - matrícula que não existe na BD, que deixa o nome vazio,
+             parte o grupo em dois e manda o resto para um grupo
+             inventado;
+           - entrada em texto, que o motor não lê como hora — a pessoa vê
+             "06:00" na tela e a escala sai sem horário nenhum. Este
+             apareceu no teste com o arquivo recalculado de verdade, não
+             na leitura do código. */
+        formulas.push([r, L + 7,
+          `IF(AND(${A}="",${cEnt}${r}=""),"",`
+          + `IF(ISTEXT(${A}),"Matrícula como TEXTO — o painel vai ler esta linha como título de grupo",`
+          + `IF(AND(${A}<>"",COUNTIF(BD!$B:$B,${A})=0),"Matrícula não está na aba BD — o painel vai ignorar esta linha",`
+          + `IF(COUNTIF(BD!$B:$B,${A})>1,"Matrícula repetida na aba BD",`
+          + `IF(ISTEXT(${cEnt}${r}),"Entrada digitada como TEXTO — o painel vai ler esta linha sem horário",`
+          + `IF(AND(${A}<>"",${cEnt}${r}=""),"Falta o horário de entrada",""))))))`]);
+        horas.push([r, L + 4], [r, L + 5]);
+      }
+    }
+
     /* No modelo vazio sobram linhas em branco para digitar. Elas não são
        lidas por ninguém — é espaço de trabalho. */
     if (exemplo) r += 40;
 
-    return { celulas, datas, horas, ultimaLinha: r, ultimaColuna: COL_CH + 2, L };
+    return { celulas, datas, horas, formulas, ultimaLinha: r, ultimaColuna: COL_CH + 2, L };
+  }
+
+  /* ------------------------------------------------------------ aba BD -- */
+
+  /* O banco de dados do arquivo.
+
+     Mesmas colunas e mesma ordem da aba DB da Programação de Cursos, de
+     propósito: é o mesmo dado, vindo do mesmo lugar, e duas versões do
+     mesmo cadastro em arquivos irmãos seria um convite a colar de um no
+     outro e errar a coluna.
+
+     A matrícula é a segunda coluna porque o PROCV procura na PRIMEIRA
+     coluna da faixa que recebe — e a faixa que as fórmulas usam começa
+     em B, não em A. Mover a matrícula para A quebraria o arquivo de
+     cursos; mudar a faixa das fórmulas, não.
+
+     O motor nunca lê esta aba: ele exige uma linha com 28 datas ou mais
+     para considerar uma aba como escala, e aqui há no máximo uma data
+     por linha. */
+  function folhaBD(pessoas, base) {
+    const linhas = [['Base', 'Matrícula', 'Nome', 'Função', 'C.H.', 'Admissão', 'Situação']];
+    for (const p of pessoas || []) {
+      linhas.push([
+        p.base || base || '', p.mat, p.nome, p.funcao || '',
+        /* Número, não texto. O PROCV devolve o que encontrar, e uma CH
+           que chegue como "180h" deixa a pessoa sem meta de folga no
+           6x1 — sem erro nenhum, só sem folga. */
+        p.ch != null && p.ch !== '' ? Number(p.ch) : '',
+        p.admissao || '', p.situacao || 'Ativo',
+      ]);
+    }
+    const ws = XLSX.utils.aoa_to_sheet(linhas);
+    ws['!cols'] = [{ wch: 8 }, { wch: 11 }, { wch: 32 }, { wch: 28 }, { wch: 7 }, { wch: 12 }, { wch: 11 }];
+    ws['!freeze'] = { xSplit: 0, ySplit: 1 };
+    return ws;
+  }
+
+  /* Quantas linhas prontas para digitar.
+
+     Esticar fórmula é coisa que se faz uma vez: linha inserida no fim de
+     um bloco não herda fórmula nenhuma, e quem não souber disso vai
+     digitar matrícula numa linha morta e não entender por que o nome não
+     aparece. Então sobra folga — o efetivo da base mais um terço, nunca
+     menos de 60 nem mais de 2.000, que é onde o arquivo começa a pesar. */
+  function linhasParaDigitar(quantasPessoas) {
+    const base = Math.ceil((Number(quantasPessoas) || 0) * 1.35);
+    return Math.max(60, Math.min(base, 2000));
   }
 
   /* --------------------------------------------------- aba de instruções - */
@@ -217,10 +350,19 @@
       ['   é assim que o painel sabe quantos dias seguidos ela já vinha trabalhando e não'],
       ['   emenda um sétimo dia na virada do mês. Em branco, o mês começa do zero.'],
       [],
-      ['3. UMA LINHA POR PESSOA'],
-      ['   Coluna A: matrícula (número). Coluna B: nome.'],
+      ['3. UMA LINHA POR PESSOA — DIGITE SÓ A MATRÍCULA'],
+      ['   Coluna A: a matrícula, como NÚMERO. Nome, carga horária e função aparecem sozinhos,'],
+      ['   puxados da aba BD. Não digite por cima deles: são fórmulas, e sobrescrever uma apaga.'],
+      ['   Matrícula colada de outro sistema costuma vir como texto ("0012345"). O painel exige'],
+      ['   número: em texto, ele lê a linha como TÍTULO DE GRUPO e a pessoa some da escala.'],
+      ['   A coluna CONFERIR, no fim da linha, avisa quando isso acontece. Leia antes de subir.'],
       ['   Vaga ainda sem gente: ponha um código curto na matrícula (C16, A3) e o cargo no nome.'],
       ['   A vaga recebe folga como qualquer um — é ela que vai ser ocupada.'],
+      [],
+      ['3b. ABA BD — O CADASTRO DO ARQUIVO'],
+      ['   Vem preenchida com quem está ativo na base escolhida. É dela que as fórmulas puxam.'],
+      ['   Quem não estiver na BD não pode ser digitado na escala: acrescente a linha na BD'],
+      ['   (base, matrícula, nome, função, C.H. como número) e volte para a escala.'],
       [],
       ['4. LINHA DE GRUPO'],
       ['   Para separar turnos ou funções, deixe uma linha só com o texto na coluna A'],
@@ -228,9 +370,15 @@
       ['   até a próxima linha de rótulo.'],
       [],
       ['5. CARGA HORÁRIA E HORÁRIO'],
-      ['   CARGA HORARIA tem de ser número (180, 210...). É ela que define a meta de folgas'],
-      ['   do mês, cruzando com a tabela de CH que está à direita da grade.'],
-      ['   ENTRADA e SAÍDA têm de estar formatadas como HORA, não como texto.'],
+      ['   CARGA HORARIA vem da aba BD e tem de ser número (180, 210...). É ela que define a'],
+      ['   meta de folgas do mês, cruzando com a tabela de CH que está à direita da grade.'],
+      ['   ENTRADA é o único campo de horário que você digita, e é decisão de operação:'],
+      ['   nenhum cadastro sabe em que turno a pessoa vai ficar neste mês.'],
+      ['   SAÍDA vem calculada da jornada da CH (6h para 180, 7h mais intervalo para 210).'],
+      ['   Se o caso for outro, digite por cima — a fórmula é só uma sugestão.'],
+      ['   ENTRADA tem de ser HORA, não texto. Digitada numa célula de Texto, ou colada de'],
+      ['   outro sistema, ela aparece na planilha e o painel lê a pessoa SEM horário nenhum.'],
+      ['   A coluna CONFERIR avisa quando isso acontece.'],
       [],
       ['6. CÓDIGOS QUE O PAINEL ENTENDE'],
       ['   F    folga'],
@@ -292,7 +440,7 @@
       id: 'enxuto',
       nome: 'Enxuto',
       resumo: 'Uma equipe só, numa aba só.',
-      detalhe: 'Matrícula, nome, os dias do mês, carga horária e horário. É o menor arquivo que o painel consegue ler.',
+      detalhe: 'Digite a matrícula e o nome, a carga horária e a função vêm da aba BD. Você preenche o horário. É o menor arquivo que o painel consegue ler.',
       indicado: 'Até cerca de 60 pessoas, sem divisão por turno.',
       abas: ['ESCALA'],
     },
@@ -308,7 +456,7 @@
       id: 'completo',
       nome: 'Completo',
       resumo: 'Uma aba por setor, com vagas em aberto.',
-      detalhe: 'Grupos, equipe, folga agrupada e linhas de vaga ainda sem gente — a vaga também entra na conta da cobertura.',
+      detalhe: 'Grupos, equipe, folga agrupada e linhas de vaga ainda sem gente — a vaga também entra na conta da cobertura. Uma aba por setor, todas puxando da mesma BD.',
       indicado: 'Operação com setores que fecham escala separados.',
       abas: ['LIMPEZA', 'RAMPA', 'ADMINISTRATIVO'],
     },
@@ -512,6 +660,17 @@
        46.328 no lugar de 01/11. Para as horas é pior — o usuário vê
        0,25 e "corrige" digitando texto, que o motor não lê. */
     for (const [r, c] of aba.datas) { const cel = ws[ref(r, c)]; if (cel) cel.z = 'dd/mm'; }
+
+    /* As fórmulas entram depois do aoa_to_sheet porque a matriz só
+       carrega valores. Cada uma vai com o resultado já em cache (""),
+       pelo motivo explicado em montarAba: o arquivo tem de nascer
+       coerente mesmo num leitor que não recalcule. */
+    for (const [r, c, f] of aba.formulas || []) {
+      ws[ref(r, c)] = { t: 's', f, v: '' };
+    }
+
+    /* O formato de hora vem DEPOIS das fórmulas: a saída é uma delas, e
+       sem o formato o Excel mostraria 0,5 no lugar de 12:00. */
     for (const [r, c] of aba.horas) { const cel = ws[ref(r, c)]; if (cel) cel.z = 'hh:mm'; }
     const cols = new Array(aba.ultimaColuna).fill(null).map(() => ({ wch: 5 }));
     cols[0] = { wch: 12 };
@@ -526,7 +685,7 @@
   /* `pessoasPorAba` opcional: { 'LIMPEZA': [grupos...] } para a versão
      preenchida com o efetivo da base. Sem ela, o modelo sai com as linhas
      de exemplo. */
-  function construir(id, { ano, mes0, base, pessoasPorAba } = {}) {
+  function construir(id, { ano, mes0, base, pessoasPorAba, efetivo } = {}) {
     const modelo = MODELOS[id];
     if (!modelo) throw new Error('Modelo desconhecido: ' + id);
     const hoje = new Date();
@@ -537,16 +696,25 @@
 
     const wb = XLSX.utils.book_new();
     const subtitulo = `${base ? base + ' · ' : ''}${MESES[mes0]} de ${ano}`;
+    const lista = efetivo || [];
+    const linhas = linhasParaDigitar(lista.length);
 
     for (const nomeAba of modelo.abas) {
       const preenchida = pessoasPorAba && pessoasPorAba[nomeAba];
-      const grupos = preenchida && preenchida.length ? preenchida : EXEMPLOS[id]();
+      const grupos = preenchida && preenchida.length ? preenchida : (lista.length ? [] : EXEMPLOS[id]());
       const aba = montarAba({
         titulo: modelo.abas.length > 1 ? nomeAba : (base ? `ESCALA — ${base}` : 'ESCALA'),
-        subtitulo, ano, mes0, grupos, exemplo: !preenchida,
+        subtitulo, ano, mes0, grupos, exemplo: !preenchida && !lista.length,
+        /* A primeira aba leva o bloco inteiro de linhas prontas; as
+           outras levam um terço. Um arquivo de três abas com 1.500
+           linhas de fórmula em cada passaria de 4.500 linhas calculadas
+           para nada — e quase sempre é numa aba só que o grosso entra. */
+        linhasFormula: modelo.abas[0] === nomeAba ? linhas : Math.max(40, Math.round(linhas / 3)),
       });
       XLSX.utils.book_append_sheet(wb, folhaDe(aba), nomeAba);
     }
+
+    XLSX.utils.book_append_sheet(wb, folhaBD(lista, base), 'BD');
 
     const wsInstr = XLSX.utils.aoa_to_sheet(abaInstrucoes(ano, mes0));
     wsInstr['!cols'] = [{ wch: 100 }];
@@ -565,7 +733,7 @@
 
      É o mesmo montador de aba, com a mesma estrutura: o que muda é
      quem decide os nomes. */
-  function construirLivre({ ano, mes0, base, abas, subtitulo, instrucoes = true } = {}) {
+  function construirLivre({ ano, mes0, base, abas, subtitulo, instrucoes = true, efetivo, linhasFormula } = {}) {
     if (!Array.isArray(abas) || !abas.length) throw new Error('Nenhuma aba para montar.');
     const wb = XLSX.utils.book_new();
     const sub = subtitulo || `${base ? base + ' · ' : ''}${MESES[mes0]} de ${ano}`;
@@ -585,9 +753,11 @@
       const aba = montarAba({
         titulo: a.titulo || nome, subtitulo: sub, ano, mes0,
         grupos: a.grupos || [], exemplo: false,
+        linhasFormula: a.linhasFormula != null ? a.linhasFormula : linhasFormula,
       });
       XLSX.utils.book_append_sheet(wb, folhaDe(aba), nome);
     }
+    if (efetivo) XLSX.utils.book_append_sheet(wb, folhaBD(efetivo, base), 'BD');
     if (instrucoes) {
       const wsInstr = XLSX.utils.aoa_to_sheet(abaInstrucoes(ano, mes0));
       wsInstr['!cols'] = [{ wch: 100 }];
@@ -610,6 +780,7 @@
   }
 
   const api = { MODELOS, CH_REGRAS, MESES, construir, construirLivre, baixar, montarAba, nomeArquivo,
+    folhaBD, linhasParaDigitar, colLetra,
     diasNoMes, serialDe, fracao, saidaFracao, DIAS_PREV, COL_CH,
     construirCursos, baixarCursos, feriadosNacionais, feriadosDoMes, pascoa };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
@@ -640,7 +811,11 @@
    caminhos diferentes: o roster inteiro é carregado pelas telas de
    Aderência e Headcount, e esta aqui pode ser a primeira (e única) que
    o usuário abre na sessão. */
-window._fgmBasesBanco = null;
+/* Com o guarda porque este arquivo também é carregado fora do navegador:
+   o módulo de cima roda em Node (é assim que os testes constroem a
+   planilha sem abrir tela), e uma atribuição crua a `window` no corpo do
+   arquivo derruba o `require` inteiro antes de qualquer teste rodar. */
+if (typeof window !== 'undefined' && window._fgmBasesBanco === undefined) window._fgmBasesBanco = null;
 
 function fgmBasesDisponiveis() {
   const perfil = window.currentUserProfile?.bases || [];
@@ -751,7 +926,7 @@ function fgmBlocoHTML() {
       <p class="fgm-detalhe">${m.detalhe}</p>
       <p class="fgm-indicado"><b>Indicado para</b> ${m.indicado}</p>
       <div class="fgm-acoes">
-        <button class="fg-btn fg-primary" type="button" onclick="fgmBaixar('${m.id}', true)">Com o efetivo da base</button>
+        <button class="fg-btn fg-primary" type="button" onclick="fgmBaixar('${m.id}', true)">Com a base na aba BD</button>
         <button class="fg-btn" type="button" onclick="fgmBaixar('${m.id}', false)">Em branco</button>
       </div>
     </div>`;
@@ -764,7 +939,9 @@ function fgmBlocoHTML() {
         <h2 class="fg-title">Comece pela planilha</h2>
         <p class="fgm-sub">O arquivo sai pronto para a base e o mês escolhidos: linha de datas, tabela de carga horária,
           legenda dos códigos e os últimos dias do mês anterior já no lugar — é deles que o painel tira
-          quantos dias seguidos cada um já vinha trabalhando na virada.</p>
+          quantos dias seguidos cada um já vinha trabalhando na virada. A aba <b>BD</b> vem com o efetivo
+          ativo da base: na escala você digita só a matrícula, e nome, carga horária e função aparecem.
+          O horário é seu — é a única coisa que nenhum cadastro sabe.</p>
       </div>
       <div class="fgm-filtros">
         <label class="fgm-campo"><span>Base</span>
@@ -804,8 +981,9 @@ function fgmBlocoHTML() {
     </div>
 
     <p class="fgm-nota" id="fgm-nota">
-      <b>Com o efetivo da base</b> traz só quem está cadastrado na base escolhida — nenhuma outra —,
-      o que mantém o arquivo leve. <b>Em branco</b> traz só a estrutura, com linhas de exemplo para apagar.
+      <b>Com a base na aba BD</b> leva para a aba BD quem está cadastrado na base escolhida — nenhuma outra —,
+      e deixa a escala vazia, com as fórmulas prontas: você digita a matrícula e o resto aparece.
+      <b>Em branco</b> traz só a estrutura, com a BD vazia para colar o seu cadastro à mão.
       Nos dois casos os dias do mês saem vazios: é o painel que os preenche.
     </p>
   </div>`;
@@ -964,19 +1142,6 @@ function fgmEscolha() {
   return { base, ano: Number(ano), mes0: Number(mes) - 1 };
 }
 
-/* Agrupa por função, que é como a escala é lida e conferida. Sem grupo,
-   1.200 linhas em ordem de matrícula não dizem nada a quem preenche. */
-function fgmAgrupar(pessoas) {
-  const porFuncao = new Map();
-  for (const p of pessoas) {
-    const f = String(p.funcao || 'SEM FUNÇÃO').trim().toUpperCase();
-    if (!porFuncao.has(f)) porFuncao.set(f, []);
-    porFuncao.get(f).push({ mat: p.mat, nome: p.nome, ch: p.ch, equipe: '' });
-  }
-  return [...porFuncao.entries()]
-    .sort((a, b) => a[0].localeCompare(b[0], 'pt-BR'))
-    .map(([nome, pessoas]) => ({ nome, pessoas }));
-}
 
 async function fgmBaixar(id, comEfetivo) {
   const { base, ano, mes0 } = fgmEscolha();
@@ -996,18 +1161,24 @@ async function fgmBaixar(id, comEfetivo) {
       fgmAviso(`Não há ninguém cadastrado na base ${base}. Baixe o modelo em branco e monte a lista à mão.`, true);
       return;
     }
-    const grupos = fgmAgrupar(pessoas);
-    /* No modelo de várias abas o efetivo inteiro vai para a primeira; as
-       outras ficam com os exemplos, para o usuário recortar entre elas.
-       Dividir por conta própria seria chutar a que setor cada função
-       pertence — e um chute errado some com gente da escala. */
-    const abas = FolgaModelos.MODELOS[id].abas;
-    FolgaModelos.baixar(id, { ...opts, pessoasPorAba: { [abas[0]]: grupos } });
+    /* O efetivo vai para a aba BD, e a escala sai vazia.
+
+       Antes ele era despejado na primeira aba da escala, agrupado por
+       função. Parecia adiantar trabalho e não adiantava: a divisão por
+       turno é decisão de operação, o horário também, e quem recebia o
+       arquivo tinha de recortar 300 linhas entre as abas antes de
+       começar — mais trabalho do que digitar as matrículas de cada
+       turno, e com o risco de perder gente no caminho.
+
+       Agora o cadastro fica num lugar só, a BD, e a escala se preenche
+       conforme você digita. */
+    FolgaModelos.baixar(id, { ...opts, efetivo: pessoas });
 
     const semCH = pessoas.filter((p) => !p.ch).length;
-    fgmAviso(`Modelo ${FolgaModelos.MODELOS[id].nome} baixado com ${pessoas.length.toLocaleString('pt-BR')} pessoa(s) de ${base}, em ${grupos.length} função(ões).`
-      + (semCH ? ` ${semCH} sem carga horária no cadastro — preencha na planilha, é ela que define a meta de folgas.` : '')
-      + (abas.length > 1 ? ` O efetivo foi para a aba ${abas[0]}; distribua entre as outras conforme o seu setor.` : ''));
+    const funcoes = new Set(pessoas.map((p) => p.funcao || 'SEM FUNÇÃO')).size;
+    fgmAviso(`Modelo ${FolgaModelos.MODELOS[id].nome} baixado com ${pessoas.length.toLocaleString('pt-BR')} pessoa(s) de ${base} na aba BD, em ${funcoes} função(ões).`
+      + ' Na escala, digite a matrícula e o resto aparece; o horário é você quem põe.'
+      + (semCH ? ` ${semCH} sem carga horária no cadastro — corrija na aba BD, é ela que define a meta de folgas.` : ''));
   } catch (e) {
     fgmAviso('Não consegui buscar o efetivo: ' + (e.message || e) + '. O modelo em branco continua disponível.', true);
   }

@@ -277,9 +277,21 @@
   function buildModel(wb) {
     // O calendário do arquivo vale para todas as datas dele.
     const d1904 = !!(wb && wb.date1904);
-    const out = { sheets: [], month: null, unknownCodes: new Set(), empCount: 0, diag: [], ocultas: [] };
+    const out = { sheets: [], month: null, unknownCodes: new Set(), empCount: 0, diag: [], ocultas: [],
+      /* Linhas que o motor interpreta de um jeito que não é o que o
+         usuário quis — e que, até aqui, ele interpretava calado. Ver
+         `estrutura()` mais abaixo. */
+      estrutura: [] };
     for (const sh of wb.sheets) {
       const anota = (motivo, dica) => out.diag.push({ aba: sh.name, motivo, dica: dica || '' });
+      /* A aba de banco de dados não é escala e nunca será.
+
+         Ela cai sozinha na primeira peneira (não tem linha com 28
+         datas), mas caía anotada no diagnóstico — e o diagnóstico é o
+         que o usuário lê quando NENHUMA aba serve. Ver ali "A aba BD não
+         tem a linha com os dias do mês" manda procurar defeito onde não
+         há, no meio de um erro de verdade. */
+      if (/^(BD|DB|BANCO|CADASTRO|EFETIVO)$/i.test(String(sh.name || '').trim())) continue;
       if (sh.state !== 'visible') { out.ocultas.push(sh.name); continue; }
       if (!sh.cells.size) { anota('A aba está vazia.'); continue; }
       const get = (r, c) => sh.cells.get(colName(c) + r);
@@ -424,6 +436,30 @@
           if (!isEmp) {
             closeRun();
             const a = typeof A === 'string' ? A.trim() : '', b = typeof B === 'string' ? B.trim() : '';
+
+            /* Duas leituras que o motor fazia sem dizer nada, e que
+               custam gente na escala.
+
+               MATRÍCULA SEM NOME. A linha não vira pessoa, fecha o grupo
+               aberto e zera o rótulo: quem vem depois cai num grupo novo
+               batizado com o nome da aba. Uma linha meio preenchida
+               muda o grupo de todo mundo abaixo dela.
+
+               MATRÍCULA EM TEXTO. O motor exige número na coluna A. Uma
+               matrícula colada de outro sistema ("0012345") não é número
+               nem código de vaga, então cai aqui e vira NOME DE GRUPO —
+               a pessoa some da escala e o grupo ganha um título de
+               dígitos.
+
+               Nos dois casos o comportamento continua o mesmo: mudar o
+               que o motor faz mexeria em escalas que hoje funcionam. O
+               que muda é que agora ele CONTA o que fez. */
+            if (typeof A === 'number' && A >= 1000 && !temNome) {
+              out.estrutura.push({ aba: sh.name, linha: r, tipo: 'sem-nome', valor: A });
+            } else if (a && /^\d{3,}$/.test(a)) {
+              out.estrutura.push({ aba: sh.name, linha: r, tipo: 'matricula-texto', valor: a });
+            }
+
             if (a && !/^vers/i.test(a) && !/^total/i.test(a) && !/^matr/i.test(a)) label = a;
             else if (!a && b && !/^total/i.test(b)) label = b;
             else if (typeof A === 'number') label = null;
@@ -441,10 +477,22 @@
             gold: gv === 1 || gv === true || gv === '1',
             team: teamCol ? String(get(r, teamCol) ?? '') : '',
             entrada: entCol ? fmtTime(get(r, entCol)) : '', saida: entCol ? fmtTime(get(r, entCol + 1)) : '',
+            _entTexto: entCol && typeof get(r, entCol) === 'string' && get(r, entCol).trim() ? get(r, entCol).trim() : '',
             aniv: anivCol ? diaMes(get(r, anivCol), d1904) : null,
             gen: new Array(D).fill(''), manual: new Array(D).fill(''),
           };
           for (const code of [...fixed, ...prevCodes]) if (code && !KNOWN.has(code)) out.unknownCodes.add(code);
+          /* Horário que é texto não é horário.
+
+             O Excel guarda hora como fração do dia. "06:00" digitado
+             numa célula formatada como Texto, ou colado de outro
+             sistema, chega aqui como string — e o motor, que só lê
+             número, devolve a pessoa sem horário. Na planilha está
+             escrito 06:00; na escala, nada. É o tipo de divergência que
+             ninguém procura, porque os dois lados parecem certos. */
+          if (emp._entTexto) {
+            out.estrutura.push({ aba: sh.name, linha: r, tipo: 'entrada-texto', valor: emp._entTexto, nome: emp.name });
+          }
           run.emps.push(emp); out.empCount++;
         }
         closeRun();

@@ -4905,62 +4905,15 @@ body.escala-modo-grade .escala-fill { margin-top: 0; }
 .fg-scope #fg-aniv .onde { font-size: 11px; color: var(--ink-3); }
 .fg-scope #fg-aniv li { line-height: 1.8; }
 
-/* ── Gerenciador de Folgas · montar a escala pelo painel ────────────────
-   Fica entre os modelos e os passos de upload porque é a alternativa a
-   eles: quem monta por aqui não baixa, não preenche e não sobe. Por isso
-   usa a mesma moldura de cartão dos modelos — é um caminho irmão, não
-   uma ferramenta à parte. */
-.fmo-wrap {
-  max-width: 1500px; margin: 0 auto 18px; padding: 20px 22px 18px;
-  background: var(--bg-card); border: 1px solid var(--border); border-radius: 14px;
-}
-.fmo-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 24px; flex-wrap: wrap; }
-.fmo-sub { margin: 8px 0 0; max-width: 860px; font-size: 12.5px; line-height: 1.6; color: var(--text-secondary); }
-.fmo-acoes { display: flex; gap: 8px; flex: none; }
-.fmo-resultado:empty { display: none; }
-.fmo-resultado { margin-top: 16px; }
 
-.fmo-lendo { display: flex; align-items: center; gap: 9px; font-size: 12.5px; color: var(--text-secondary); margin: 0; }
-.fmo-erro {
-  margin: 0; padding: 11px 13px; font-size: 12.5px; line-height: 1.6;
-  color: var(--cmp-dif); background: color-mix(in srgb, var(--cmp-dif) 10%, transparent);
-  border: 1px solid color-mix(in srgb, var(--cmp-dif) 35%, transparent); border-radius: 10px;
-}
-
-.fmo-conf { border-top: 1px solid var(--border); padding-top: 15px; }
-.fmo-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; }
-/* Reaproveita .stat do gerador: as duas telas mostram a mesma espécie de
-   número e divergir no visual faria parecerem coisas diferentes. */
-.fmo-origem {
-  margin: 13px 0 0; font-size: 12px; line-height: 1.6; color: var(--text-secondary);
-  padding-left: 11px; border-left: 2px solid var(--border-strong);
-}
-
-.fmo-lista { margin-top: 14px; }
-.fmo-lista > b { font-size: 11.5px; font-weight: 650; color: var(--text-primary); }
-.fmo-lista ul { margin: 6px 0 0; padding-left: 17px; }
-.fmo-lista li { font-size: 11.5px; line-height: 1.6; color: var(--text-secondary); }
-.fmo-lista li.fmo-mais { color: var(--text-muted); font-style: italic; }
-
-.fmo-avisos {
-  margin-top: 14px; padding: 11px 13px; border-radius: 10px;
+/* A faixa de leituras divergentes usa a mesma moldura dos repetidos, em
+   âmbar: não é regra quebrada, é o painel tendo entendido outra coisa do
+   que está escrito. Erro e mal-entendido merecem cores diferentes — quem
+   vê vermelho procura a regra, e aqui a regra está certa. */
+.fg-scope .fg-repetidos.fg-estrutura {
   background: color-mix(in srgb, var(--amber, #f6ad55) 9%, transparent);
-  border: 1px solid color-mix(in srgb, var(--amber, #f6ad55) 30%, transparent);
+  border-color: color-mix(in srgb, var(--amber, #f6ad55) 55%, transparent);
 }
-.fmo-avisos ul { margin: 0; padding-left: 17px; }
-.fmo-avisos li { font-size: 11.5px; line-height: 1.65; color: var(--text-secondary); }
-
-/* O passo seguinte é uma pergunta, e por isso fica destacado do resto:
-   é aqui que a pessoa decide se os cursos entram antes das folgas. */
-.fmo-proximo {
-  margin-top: 16px; padding: 14px 15px; border-radius: 11px;
-  background: var(--bg-surface); border: 1px solid var(--border-strong);
-}
-.fmo-proximo p { margin: 0; font-size: 12.5px; line-height: 1.65; color: var(--text-secondary); max-width: 900px; }
-.fmo-proximo p b { color: var(--text-primary); font-weight: 650; }
-.fmo-botoes { display: flex; gap: 9px; margin-top: 12px; flex-wrap: wrap; }
-/* Nos cartões de conferência o rótulo quase sempre é uma frase ("pessoa(s)
-   com férias, curso ou folga"), não uma unidade curta. Ao lado do número
-   ele quebra no meio e o cartão fica com duas alturas diferentes; embaixo,
-   lê-se como legenda. */
-.fmo-stats .stat .v small { display: block; margin: 3px 0 0; line-height: 1.4; }
+.fg-scope .fg-repetidos.fg-estrutura h4 { color: var(--amber, #b26a00); }
+.fg-scope .fg-repetidos.fg-estrutura ul + p { margin: 5px 0 12px; }
+.fg-scope .fg-repetidos.fg-estrutura > :last-child { margin-bottom: 0; }
