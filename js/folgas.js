@@ -42,9 +42,14 @@ function pageFolgas(el) {
       </div>
     </div>
     <div id="fg-modelos"></div>
+    <div id="fg-montar"></div>
     <div id="fg-launcher"></div>`;
 
   document.getElementById('fg-modelos').innerHTML = fgmBlocoHTML();
+  /* O atalho vem DEPOIS dos modelos e ANTES do upload: é a alternativa
+     ao caminho de baixar, preencher e subir, e só faz sentido depois que
+     a base e o mês já estão escolhidos lá em cima. */
+  document.getElementById('fg-montar').innerHTML = fmoBlocoHTML();
   document.getElementById('fg-launcher').innerHTML = folgasLauncherHTML({
     eyebrow: 'Com a planilha preenchida · escala 6x1 e 5x2',
     titulo: 'Suba o arquivo e gere as folgas',
@@ -251,6 +256,12 @@ function folgasOverlayHTML() {
         <button class="fg-btn" id="fg-btn-clear" type="button" disabled>Desfazer minhas edições</button>
         <button class="fg-btn" id="fg-btn-plan" type="button" title="Planejar as datas dos cursos">Planejar cursos…<input type="file" id="fg-pfile" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden></button>
         <button class="fg-btn" id="fg-btn-cursos" type="button" title="Carregar o arquivo mensal de cursos">Cursos…<input type="file" id="fg-cfile" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden></button>
+        <!-- Só aparece quando a escala foi montada pelo painel: é preciso
+             saber base, mês e cenário para saber onde gravar, e um arquivo
+             subido não diz nada disso. Nunca é automático — quem confere
+             na tela é que decide escrever. -->
+        <button class="fg-btn" id="fg-btn-gravar" type="button" hidden
+          title="Lançar as folgas geradas na escala online deste mês">Gravar no painel</button>
         <button class="fg-btn fg-primary" id="fg-btn-dl" type="button" hidden>Baixar Excel preenchido</button>
         <button class="fg-close" id="fg-btn-close" type="button" title="Fechar (Esc)" aria-label="Fechar">&times;</button>
       </div>
@@ -703,6 +714,7 @@ function folgasMontar() {
     const has = !!S.model;
     $('#fg-btn-regen').disabled = !has; $('#fg-btn-clear').disabled = !has || !allEmps(S.model).some(({ e }) => e.manual.some(Boolean));
     $('#fg-btn-dl').hidden = !S.wb;
+    $('#fg-btn-gravar').hidden = !(S.wb && S.montado);
     renderSummary(); if (!has) return;
     renderTabs(); renderSheet(); renderIssues(); renderUnknown(); renderCursos(); renderAniv(); renderPlano();
   }
@@ -780,6 +792,34 @@ function folgasMontar() {
       </div>`;
   }
 
+  /* Instalar uma escala na tela e distribuir.
+
+     Saiu de dentro de `loadFile` porque agora existem duas procedências:
+     o arquivo que o usuário sobe e a escala que o painel monta a partir
+     do banco. O que acontece DEPOIS de ter workbook e modelo é idêntico
+     nos dois casos — gerar, aplicar cursos pendentes, desenhar —, e
+     duplicar esse trecho seria garantir que um dia os dois divirjam.
+
+     `montado` carrega base, mês e cenário quando a escala veio do painel.
+     É o que permite devolver as folgas para a escala online depois; com
+     arquivo subido ele é nulo, e o botão de gravar nem aparece. */
+  function aplicarEscala(wb, model, rotulo, montado) {
+    S.wb = wb; S.model = model; S.file = rotulo; S.sample = false; S.tab = 0; S.open.clear();
+    S.montado = montado || null;
+    S.st.offCodes = [];
+    $('#fg-note').innerHTML = '';
+    $('#fg-file-name').textContent = rotulo;
+    E.generate(model, S.st, { passes: 4 });
+    // Se os cursos já tinham sido carregados, entram agora — a ordem entre
+    // os dois arquivos não importa.
+    const rel = S.cursos ? E.aplicarCursos(model, S.cursos, S.st) : null;
+    if (S.prog) { try { planejar(); } catch (_) { /* relatado na tela */ } }
+    renderAll();
+    const fn = document.getElementById('fgl-file-name'); if (fn) fn.textContent = rotulo;
+    folgasLauncherSync();
+    return rel;
+  }
+
   async function loadFile(file) {
     if (!file) return;
     $('#fg-file-name').innerHTML = `<span class="busy"><span class="spin"></span> lendo ${esc(file.name)}…</span>`;
@@ -787,21 +827,18 @@ function folgasMontar() {
       const buf = await file.arrayBuffer();
       const wb = await E.loadWorkbook(buf);
       const model = E.buildModel(wb);
-      S.wb = wb; S.model = model; S.file = file.name; S.sample = false; S.tab = 0; S.open.clear();
-      S.st.offCodes = [];
-      $('#fg-note').innerHTML = '';
-      $('#fg-file-name').textContent = file.name;
-      E.generate(model, S.st, { passes: 4 });
-      // Se os cursos já tinham sido carregados, entram agora — a ordem entre
-      // os dois arquivos não importa.
-      const rel = S.cursos ? E.aplicarCursos(model, S.cursos, S.st) : null;
-      if (S.prog) { try { planejar(); } catch (_) { /* relatado na tela */ } }
-      renderAll();
-      const fn = document.getElementById('fgl-file-name'); if (fn) fn.textContent = file.name;
-      folgasLauncherSync();
+      const rel = aplicarEscala(wb, model, file.name, null);
       toast(`Escala de ${model.month.label} lida: ${model.sheets.length} abas, ${model.empCount} colaboradores. Folgas geradas.`
         + (rel ? ` ${rel.aplicados} curso(s) lançados como K.` : ''));
     } catch (err) { $('#fg-file-name').textContent = ''; showError(err); }
+  }
+
+  /* A escala montada pelo painel entra por aqui, já lida pelo mesmo
+     leitor do arquivo subido — daí receber workbook e modelo prontos. */
+  function loadMontado(wb, model, rotulo, montado) {
+    const rel = aplicarEscala(wb, model, rotulo, montado);
+    toast(`Escala de ${model.month.label} montada pelo painel: ${model.sheets.length} aba(s), ${model.empCount} colaboradores. Folgas geradas.`
+      + (rel ? ` ${rel.aplicados} curso(s) lançados como K.` : ''));
   }
 
   /* ---------- cursos ---------- */
@@ -1084,6 +1121,37 @@ function folgasMontar() {
     regenerate();
   });
   $('#fg-btn-dl').addEventListener('click', download);
+
+  /* Gravar as folgas na escala online do mês.
+
+     Confirma antes com o número de lançamentos, porque é a única ação
+     desta tela que escreve no banco — todo o resto vive no navegador. E
+     conta os erros de regra: gravar uma escala que o próprio painel
+     acusa como quebrada é o caminho mais curto para alguém descobrir o
+     problema só no mês seguinte. */
+  $('#fg-btn-gravar').addEventListener('click', async () => {
+    if (!S.model || !S.montado) return;
+    const M = window.FolgaMontagem;
+    const linhas = M.folgasGeradas(S.model);
+    if (!linhas.length) { toast('Não há folga gerada para gravar.'); return; }
+    let err = 0;
+    for (const { e } of allEmps(S.model)) err += (e.issues || []).filter((i) => i.lv === 'erro').length;
+    const { base, mes, cenario } = S.montado;
+    const aviso = err ? `\n\nATENÇÃO: a escala ainda tem ${err} regra(s) quebrada(s).` : '';
+    if (!confirm(`Lançar ${linhas.length} folga(s) na escala online de ${base} · ${mes}?`
+      + `\n\nO que já estava lançado no painel não é tocado — só entram as folgas que este gerador criou.`
+      + aviso)) return;
+    const btn = $('#fg-btn-gravar');
+    btn.disabled = true; btn.textContent = 'Gravando…';
+    try {
+      const r = await fmoGravarNoPainel(S.model, base, mes, cenario);
+      toast(`${r.gravadas} folga(s) gravadas na escala online de ${base} · ${mes}. Abra a escala para conferir.`, 7000);
+    } catch (e) {
+      toast(`Não consegui gravar: ${esc(e.message || e)}`, 9000);
+    } finally {
+      btn.disabled = false; btn.textContent = 'Gravar no painel';
+    }
+  });
   $('#fg-btn-cursos').addEventListener('click', () => $('#fg-cfile').click());
   $('#fg-cfile').addEventListener('change', (ev) => { const f = ev.target.files[0]; ev.target.value = ''; if (f) loadCursosFile(f); });
   $('#fg-cursos').addEventListener('click', (ev) => { if (ev.target.closest('#fg-cur-limpar')) tirarCursos(); });
@@ -1119,6 +1187,7 @@ function folgasMontar() {
   window._fgLoadFile = loadFile;
   window._fgLoadCursos = loadCursosFile;
   window._fgLoadProg = loadProgFile;
+  window._fgLoadMontado = loadMontado;
 
   /* ---------- início ---------- */
   // Só monta o exemplo se ainda não há planilha lida. Antes isso rodava

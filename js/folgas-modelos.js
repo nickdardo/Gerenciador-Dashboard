@@ -153,6 +153,38 @@
           const sai = p.saida ? fracao(p.saida) : saidaFracao(p.entrada, p.ch);
           if (sai !== null) { set(r, L + 5, sai); horas.push([r, L + 5]); }
         }
+
+        /* Os dias já lançados.
+
+           No modelo em branco isto não existe: quem preenche é o
+           usuário. Quando a escala é montada pelo painel, porém, o mês
+           já tem conteúdo — férias, curso, afastamento, folga batida —
+           e esse conteúdo PRECISA entrar aqui, porque é ele que o motor
+           lê como célula travada e respeita ao distribuir.
+
+           Montar a escala do painel sem os dias lançados daria uma
+           folha limpa: o motor distribuiria folga por cima das férias
+           de quem está de férias, e o arquivo sairia bonito e errado.
+
+           `dias` é o mês (índice 0 = dia 1º) e `prev` são os
+           DIAS_PREV dias do mês anterior, na mesma ordem das colunas. */
+        if (Array.isArray(p.dias)) {
+          for (let i = 0; i < D && i < p.dias.length; i++) {
+            set(r, C0 + DIAS_PREV + i, p.dias[i] || '');
+          }
+        }
+        if (Array.isArray(p.prev)) {
+          /* O rabicho é alinhado pela DIREITA: `prev` pode vir mais
+             curto que DIAS_PREV (mês anterior sem escala no painel, ou
+             pessoa admitida no meio), e o dia colado no 1º é sempre o
+             último do vetor. Alinhar pela esquerda jogaria o histórico
+             para longe da virada e o motor leria sequência errada. */
+          const desloc = DIAS_PREV - p.prev.length;
+          for (let i = 0; i < p.prev.length; i++) {
+            const c = C0 + desloc + i;
+            if (c >= C0) set(r, c, p.prev[i] || '');
+          }
+        }
         r++;
       }
       r++;                                        // uma linha de respiro
@@ -522,6 +554,48 @@
     return wb;
   }
 
+  /* Um arquivo com as abas que a operação tem de verdade.
+
+     `construir` serve aos três modelos de download, e por isso as abas
+     dele são fixas: ESCALA, ou LIMPEZA/RAMPA/ADMINISTRATIVO. A escala
+     montada pelo painel não cabe nisso — as abas são os turnos da base,
+     que variam de base para base e de mês para mês (Rampa-A, Rampa-C,
+     Limpeza-B), e são justamente o que precisa sair igual ao arquivo
+     que a operação já usa.
+
+     É o mesmo montador de aba, com a mesma estrutura: o que muda é
+     quem decide os nomes. */
+  function construirLivre({ ano, mes0, base, abas, subtitulo, instrucoes = true } = {}) {
+    if (!Array.isArray(abas) || !abas.length) throw new Error('Nenhuma aba para montar.');
+    const wb = XLSX.utils.book_new();
+    const sub = subtitulo || `${base ? base + ' · ' : ''}${MESES[mes0]} de ${ano}`;
+    const usados = new Set();
+    for (const a of abas) {
+      /* O Excel não aceita aba com mais de 31 caracteres, nem com
+         : \ / ? * [ ], nem duas com o mesmo nome. Um turno chamado
+         "RAMPA / CARGA" derrubaria o arquivo inteiro na gravação — e o
+         erro apareceria só na hora de abrir, fora do painel. */
+      let nome = String(a.nome || 'ESCALA').replace(/[:\\/?*[\]]/g, '-').slice(0, 31).trim() || 'ESCALA';
+      if (usados.has(nome.toUpperCase())) {
+        let n = 2;
+        while (usados.has((nome.slice(0, 28) + ' ' + n).toUpperCase())) n++;
+        nome = nome.slice(0, 28) + ' ' + n;
+      }
+      usados.add(nome.toUpperCase());
+      const aba = montarAba({
+        titulo: a.titulo || nome, subtitulo: sub, ano, mes0,
+        grupos: a.grupos || [], exemplo: false,
+      });
+      XLSX.utils.book_append_sheet(wb, folhaDe(aba), nome);
+    }
+    if (instrucoes) {
+      const wsInstr = XLSX.utils.aoa_to_sheet(abaInstrucoes(ano, mes0));
+      wsInstr['!cols'] = [{ wch: 100 }];
+      XLSX.utils.book_append_sheet(wb, wsInstr, 'INSTRUÇÕES');
+    }
+    return wb;
+  }
+
   function nomeArquivo(id, { ano, mes0, base, preenchido }) {
     const mm = String(mes0 + 1).padStart(2, '0');
     return `Modelo_folgas_${MODELOS[id].nome.replace(/\s/g, '')}`
@@ -535,7 +609,7 @@
     }));
   }
 
-  const api = { MODELOS, CH_REGRAS, MESES, construir, baixar, montarAba, nomeArquivo,
+  const api = { MODELOS, CH_REGRAS, MESES, construir, construirLivre, baixar, montarAba, nomeArquivo,
     diasNoMes, serialDe, fracao, saidaFracao, DIAS_PREV, COL_CH,
     construirCursos, baixarCursos, feriadosNacionais, feriadosDoMes, pascoa };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
