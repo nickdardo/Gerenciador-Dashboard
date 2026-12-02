@@ -9254,7 +9254,7 @@ async function escalaExportarParaPreencher() {
     ano, mes0: mesNum - 1, base, abas, efetivo,
     subtitulo: `${base} · ${typeof adhMonthLabel === 'function' ? adhMonthLabel(mes) : mes} · posições do dimensionamento`,
   });
-  XLSX.writeFile(wb, `Escala_para_preencher_${base}_${mes}.xlsx`);
+  await FolgaModelos.gravar(wb, `Escala_para_preencher_${base}_${mes}.xlsx`, wb._abasEscala);
 
   const semPosicao = todos.length - comGente;
   escalaMsg(`Arquivo baixado: ${posicoes} posição(ões) em ${abas.length} aba(s), ${comGente} já com gente.`

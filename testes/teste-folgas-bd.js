@@ -115,7 +115,7 @@ wb.save(${JSON.stringify(entrada)})
        sem ninguém o motor recusa o arquivo inteiro, e aí não dá para
        perguntar o que ele achou da BD. */
     const buf = preencherERecalcular(wb, [
-      ['ESCALA', 'A5', '1001'], ['ESCALA', 'AR5', 'datetime.time(6, 0)'],
+      ['ESCALA', 'A5', '1001'], ['ESCALA', 'D5', 'datetime.time(6, 0)'],
     ], 'comBD');
     const { model } = await lerCom(buf, 'o modelo com a BD preenchida');
 
@@ -134,14 +134,14 @@ wb.save(${JSON.stringify(entrada)})
     const wb = FM.construir('grupos', { ano: 2026, mes0: 11, base: 'GRU', efetivo: EFETIVO });
     const AP = FM.colLetra(FM.COL_CH), ENT = 'AR';
     const buf = preencherERecalcular(wb, [
-      ['ESCALA', 'A5', '1001'], ['ESCALA', 'AR5', 'datetime.time(6, 0)'],
-      ['ESCALA', 'A6', '1002'], ['ESCALA', 'AR6', 'datetime.time(22, 0)'],
+      ['ESCALA', 'A5', '1001'], ['ESCALA', 'D5', 'datetime.time(6, 0)'],
+      ['ESCALA', 'A6', '1002'], ['ESCALA', 'D6', 'datetime.time(22, 0)'],
     ], 'preenchido');
     const r = await lerCom(buf, 'o modelo com duas matrículas digitadas'); model2 = r.model; lido2 = r.lido;
 
     eq(cel(lido2, 'ESCALA', 'B5'), 'ANA PAULA SOUZA', 'o nome veio da BD pela matrícula');
-    eq(cel(lido2, 'ESCALA', 'AP5'), 180, 'a carga horária também, e como número');
-    eq(cel(lido2, 'ESCALA', 'AT5'), 'AUX RAMPA I', 'e a função, na coluna de referência');
+    eq(cel(lido2, 'ESCALA', 'F5'), 180, 'a carga horária também, e como número');
+    eq(cel(lido2, 'ESCALA', 'C5'), 'AUX RAMPA I', 'e a função, ao lado do nome');
 
     const emps = (model2.sheets[0] ? model2.sheets[0].blocks[0].groups : []).flatMap((g) => g.emps);
     eq(emps.length, 2, 'o motor leu as duas linhas como pessoas');
@@ -173,11 +173,11 @@ wb.save(${JSON.stringify(entrada)})
        linha sem nome só parte o grupo se houver grupo aberto. Então o
        arranjo imita o que acontece de verdade numa lista digitada. */
     const buf = preencherERecalcular(wb, [
-      ['ESCALA', 'A5', '1001'], ['ESCALA', 'AR5', 'datetime.time(6, 0)'],
-      ['ESCALA', 'A6', "'0001003'"],                          // matrícula colada como texto
-      ['ESCALA', 'A7', '1002'], ['ESCALA', 'AR7', 'datetime.time(8, 0)'],
-      ['ESCALA', 'A8', '9999'],                               // não existe na BD
-      ['ESCALA', 'A9', '1003'], ['ESCALA', 'AR9', "'14:00'"], // entrada como texto
+      ['ESCALA', 'A5', '1001'], ['ESCALA', 'D5', 'datetime.time(6, 0)'],
+      ['ESCALA', 'A6', "'0001003'"],                         // matrícula colada como texto
+      ['ESCALA', 'A7', '1002'], ['ESCALA', 'D7', 'datetime.time(8, 0)'],
+      ['ESCALA', 'A8', '9999'],                              // não existe na BD
+      ['ESCALA', 'A9', '1003'], ['ESCALA', 'D9', "'14:00'"], // entrada como texto
     ], 'ruins');
     const r = await lerCom(buf, 'o modelo com as linhas problemáticas'); model3 = r.model;
     const L = r.lido;
@@ -291,8 +291,8 @@ wb.save(${JSON.stringify(entrada)})
     const { lido, model } = await lerCom(buf, 'o arquivo exportado da escala');
 
     eq(cel(lido, 'RAMPA', 'B6'), 'ANA PAULA SOUZA', 'digitar a matrícula na posição traz o nome');
-    eq(cel(lido, 'RAMPA', 'AP6'), 180, 'e a carga horária da pessoa, que é o que define a meta de folgas');
-    eq(cel(lido, 'RAMPA', 'AT6'), 'AUX RAMPA I', 'a função mostrada é a que a POSIÇÃO pede');
+    eq(cel(lido, 'RAMPA', 'F6'), 180, 'e a carga horária da pessoa, que é o que define a meta de folgas');
+    eq(cel(lido, 'RAMPA', 'C6'), 'AUX RAMPA I', 'a função mostrada é a que a POSIÇÃO pede');
 
     const emps = (model.sheets[0] ? model.sheets[0].blocks[0].groups : []).flatMap((g) => g.emps);
     const ana = emps.find((e) => e.name === 'ANA PAULA SOUZA');
@@ -314,6 +314,65 @@ wb.save(${JSON.stringify(entrada)})
     /* Posição vazia não pode virar pessoa: sem matrícula, o motor tem de
        ignorar a linha, não inventar alguém sem nome. */
     eq(emps.length, 3, 'as três posições com matrícula entraram; as vazias, não');
+  }
+
+  // ═══════════════════════════════════════════════════════════════════
+  sec('8. O arquivo é legível para quem preenche');
+  {
+    /* A primeira versão desta planilha era ilegível, e não por pouco:
+       matrícula e nome, depois 38 colunas de dia, e só então função,
+       horário e carga horária. Aberta no Excel, ela mostrava um título,
+       uma linha de datas e um bloco de linhas em branco — o que
+       identifica cada posição estava trinta e oito colunas à direita.
+
+       Estas verificações trancam as duas coisas que a tornaram
+       utilizável: a identidade na frente dos dias, e o painel congelado
+       para que ela continue na tela ao rolar até o dia 31. */
+    const wb = FM.construir('grupos', { ano: 2026, mes0: 11, base: 'GRU', efetivo: EFETIVO });
+    const ws = wb.Sheets.ESCALA;
+    const cab = ['A4', 'B4', 'C4', 'D4', 'E4', 'F4'].map((c) => ws[c] && ws[c].v);
+    eq(cab.join('|'), 'MATRÍCULA|NOME|FUNÇÃO|ENTRADA|SAÍDA|CH',
+      'as seis colunas de identidade vêm antes dos dias, na ordem da tela');
+    ok(typeof (ws.G4 || {}).v === 'number', 'e o mês começa logo depois delas');
+
+    /* O painel congelado não é enfeite: sem ele, rolar até o dia 20
+       esconde a matrícula e quem preenche passa a contar linhas. O
+       SheetJS não escreve <pane> nenhum, então isto só existe porque o
+       arquivo é reescrito depois — e é justamente o tipo de coisa que
+       some num refactor sem ninguém notar. */
+    const bytes = await E.finalizarXlsx(XLSX.write(wb, { bookType: 'xlsx', type: 'array' }),
+      { paineis: { ESCALA: FM.CANTO_CONGELADO } });
+    const buf = Buffer.from(await bytes.arrayBuffer());
+    const saida = path.join(tmp, 'congelado.xlsx');
+    fs.writeFileSync(saida, buf);
+    /* O conteúdo vem comprimido, então procurar no arquivo cru não
+       acha nada — é preciso descompactar para ver o XML. */
+    const lerDoZip = (arq, dentro) => {
+      const py = path.join(tmp, 'lerzip.py');
+      fs.writeFileSync(py, `import zipfile,sys
+with zipfile.ZipFile(${JSON.stringify(arq)}) as z:
+    sys.stdout.write(z.read(${JSON.stringify(dentro)}).decode('utf-8', 'replace'))
+`);
+      return execFileSync('python3', ['-I', py], { stdio: 'pipe' }).toString();
+    };
+    const folha1 = lerDoZip(saida, 'xl/worksheets/sheet1.xml');
+    ok(/<pane xSplit="6" ySplit="4" topLeftCell="G5"[^>]*state="frozen"/.test(folha1),
+      'o arquivo sai com as seis colunas e as quatro linhas congeladas');
+    ok(/fullCalcOnLoad="1"/.test(lerDoZip(saida, 'xl/workbook.xml')),
+      'e marcado para recalcular ao abrir, para as fórmulas terem valor em qualquer leitor');
+
+    /* Reescrever o zip à mão é onde se estraga um arquivo sem perceber:
+       o Excel não ignora um <pane> fora de ordem, recusa o arquivo
+       inteiro. Passar pelo LibreOffice é a prova de que ele abre. */
+    const conv = path.join(tmp, 'abre');
+    fs.mkdirSync(conv, { recursive: true });
+    let abriu = true;
+    try {
+      execFileSync('soffice', ['--headless', '--norestore', '--convert-to', 'xlsx', '--outdir', conv, saida],
+        { stdio: 'pipe', timeout: 180000 });
+    } catch (_) { abriu = false; }
+    ok(abriu && fs.existsSync(path.join(conv, 'congelado.xlsx')),
+      'e continua sendo um .xlsx que abre, depois de reescrito');
   }
 
   limpar();

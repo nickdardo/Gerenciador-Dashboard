@@ -97,16 +97,43 @@
     const set = (r, c, v) => { if (v !== null && v !== undefined && v !== '') celulas.set(r + ',' + c, v); };
 
     const HDR = 3, LINHA_DATA = 4;
-    const C0 = 3;                                 // primeira coluna de dia
+
+    /* A identidade da linha fica à ESQUERDA dos dias, como na tela.
+
+       Antes era o contrário: matrícula e nome, depois 38 colunas de dia,
+       e só então função, horário e carga horária. O motor lia bem, mas
+       quem preenchia não via nada — a planilha exportada do painel abria
+       como um bloco de linhas em branco, porque o que identifica cada
+       posição estava trinta e oito colunas à direita. Era ilegível.
+
+       Agora é a ordem da escala online: matrícula, nome, função,
+       entrada, saída, CH, e aí os dias. O motor acha os dias pela linha
+       de datas (varre da coluna 3 em diante), então começar na 7 não
+       muda nada para ele; e as colunas de apoio ele passou a procurar
+       também à esquerda quando não as encontra depois do mês. */
+    const C_MAT = 1, C_NOME = 2, C_FUNCAO = 3, C_ENT = 4, C_SAI = 5, C_CH = 6;
+    const C0 = 7;                                 // primeira coluna de dia
     const L = C0 + DIAS_PREV + D - 1;             // última coluna do mês
+    /* Depois do mês ficam só as duas que quase ninguém usa e o alarme:
+       fora da vista, porque na maior parte das linhas estão vazias. */
+    const C_GOLD = L + 1, C_EQUIPE = L + 2, C_CONF = L + 3;
 
     set(1, 1, 'GERENCIADOR DE FOLGAS');
     set(2, 1, subtitulo || `${MESES[mes0]} de ${ano}`);
 
     // Cabeçalho da grade.
     set(HDR, 2, titulo);
-    set(LINHA_DATA, 1, 'MATRÍCULA');
-    set(LINHA_DATA, 2, 'NOME');
+    set(LINHA_DATA, C_MAT, 'MATRÍCULA');
+    set(LINHA_DATA, C_NOME, 'NOME');
+    set(LINHA_DATA, C_FUNCAO, 'FUNÇÃO');
+    set(LINHA_DATA, C_ENT, 'ENTRADA');
+    set(LINHA_DATA, C_SAI, 'SAÍDA');
+    set(LINHA_DATA, C_CH, 'CH');
+    /* "HORÁRIO" sobre as duas colunas de hora e "CARGA HORARIA" sobre a
+       CH: é como a tela rotula, e é também o nome longo que o motor
+       procura quando a coluna está à esquerda. */
+    set(HDR, C_ENT, 'HORÁRIO');
+    set(HDR, C_CH, 'CARGA HORARIA');
 
     // Dias: primeiro o rabicho do mês anterior, depois o mês inteiro.
     for (let i = 0; i < DIAS_PREV; i++) {
@@ -126,31 +153,19 @@
       datas.push([LINHA_DATA, c]);
     }
 
-    /* Colunas da direita. Os rótulos ficam onde o motor os procura:
-       FOLGA AGRUPADA, CARGA HORARIA e EQUIPE na linha de cima da data;
-       ENTRADA e SAÍDA na própria linha da data. */
-    set(HDR, L + 1, 'FOLGA AGRUPADA');
-    set(HDR, L + 2, 'CARGA HORARIA');
-    set(HDR, L + 3, 'EQUIPE');
-    set(HDR, L + 4, 'HORÁRIO');
-    set(LINHA_DATA, L + 4, 'ENTRADA');
-    set(LINHA_DATA, L + 5, 'SAÍDA');
+    /* O que sobrou para depois do mês.
 
-    /* Duas colunas que o motor não lê.
+       FOLGA AGRUPADA e EQUIPE são de uso raro, e CONFERIR só tem texto
+       quando há problema. Nenhuma das três merece ocupar a tela ao lado
+       do nome — é justamente a diferença entre uma planilha organizada e
+       uma em que é preciso rolar para saber de quem é a linha.
 
-       FUNÇÃO é referência de quem monta: é por ela que se decide em que
-       grupo a pessoa entra, e sem ela seria preciso consultar a aba BD a
-       cada linha. CONFERIR é o alarme — diz, na própria planilha, quando
-       a linha vai confundir o painel.
-
-       Ficam à direita de SAÍDA de propósito. O motor varre as colunas
-       depois dos dias procurando cabeçalhos conhecidos e uma coluna que
-       pareça aniversário; texto não parece data, então estas duas passam
-       despercebidas, que é o que se quer. ENTRADA e SAÍDA precisam
-       continuar vizinhas — o motor acha a saída como "a coluna seguinte
-       à entrada" —, e por isso as novas vêm depois, nunca no meio. */
-    set(LINHA_DATA, L + 6, 'FUNÇÃO');
-    set(LINHA_DATA, L + 7, 'CONFERIR');
+       O motor as acha aqui porque é onde ele sempre procurou primeiro.
+       CONFERIR ele ignora: procura cabeçalhos conhecidos e uma coluna
+       que pareça aniversário, e texto não parece data. */
+    set(HDR, C_GOLD, 'FOLGA AGRUPADA');
+    set(HDR, C_EQUIPE, 'EQUIPE');
+    set(LINHA_DATA, C_CONF, 'CONFERIR');
 
     /* As fórmulas de uma linha, num lugar só.
 
@@ -166,7 +181,7 @@
        da posição (exportação). `opts.saida` idem para a saída calculada.
        `opts.funcaoPosicao`, quando vem, faz o alarme comparar a função
        de quem foi digitado com a que a posição pede. */
-    const cEnt = colLetra(L + 4), cCH = colLetra(L + 2), cFn = colLetra(L + 6);
+    const cEnt = colLetra(C_ENT), cCH = colLetra(C_CH), cFn = colLetra(C_FUNCAO);
     const faixaCH = `$${colLetra(COL_CH)}$2:$${colLetra(COL_CH + 2)}$7`;
     /* A matrícula é a 1ª coluna da faixa procurada, como o PROCV exige:
        na BD ela é a coluna B, então a faixa começa em B. */
@@ -175,14 +190,14 @@
 
     function formulasDaLinha(lin, opts = {}) {
       const A = `$A${lin}`;
-      formulas.push([lin, 2, `IF(${A}="","",${busca(lin, 2)})`]);                        // NOME
-      formulas.push([lin, L + 2, `IF(${A}="","",${busca(lin, 4)})`]);                    // CARGA HORARIA
-      if (opts.funcao) formulas.push([lin, L + 6, `IF(${A}="","",${busca(lin, 3)})`]);   // FUNÇÃO
+      formulas.push([lin, C_NOME, `IF(${A}="","",${busca(lin, 2)})`]);
+      formulas.push([lin, C_CH, `IF(${A}="","",${busca(lin, 4)})`]);
+      if (opts.funcao) formulas.push([lin, C_FUNCAO, `IF(${A}="","",${busca(lin, 3)})`]);
       /* Saída = entrada + jornada da CH, com uma hora de intervalo a
          partir de 210h — a mesma regra de escalaSaidaCalculada. MOD
          fecha a volta do relógio para quem entra às 22:00. */
       if (opts.saida) {
-        formulas.push([lin, L + 5,
+        formulas.push([lin, C_SAI,
           `IF(OR(${A}="",${cEnt}${lin}=""),"",`
           + `MOD(${cEnt}${lin}+(IFERROR(VLOOKUP(${cCH}${lin},${faixaCH},3,FALSE),0)`
           + `+IF(N(${cCH}${lin})>=210,1,0))/24,1))`]);
@@ -208,7 +223,7 @@
           + `"Função de cadastro ("&${busca(lin, 3)}&") diferente da que esta posição pede",`
         : '';
       const fecha = opts.funcaoPosicao ? ')' : '';
-      formulas.push([lin, L + 7,
+      formulas.push([lin, C_CONF,
         `IF(AND(${A}="",${cEnt}${lin}=""),"",`
         + `IF(ISTEXT(${A}),"Matrícula como TEXTO — o painel vai ler esta linha como título de grupo",`
         + `IF(AND(${A}<>"",COUNTIF(BD!$B:$B,${A})=0),"Matrícula não está na aba BD — o painel vai ignorar esta linha",`
@@ -216,7 +231,7 @@
         + `IF(ISTEXT(${cEnt}${lin}),"Entrada digitada como TEXTO — o painel vai ler esta linha sem horário",`
         + `IF(AND(${A}<>"",${cEnt}${lin}=""),"Falta o horário de entrada",`
         + fnPos + `""))))))` + fecha]);
-      horas.push([lin, L + 4], [lin, L + 5]);
+      horas.push([lin, C_ENT], [lin, C_SAI]);
     }
 
     // Tabela de CH, longe da grade para não disputar colunas com ela.
@@ -249,25 +264,26 @@
            pessoa que entre nela tenha 210h. */
         if (p.posicao) {
           if (p.mat) set(r, 1, typeof p.mat === 'number' ? p.mat : String(p.mat));
-          if (p.funcao) set(r, L + 6, p.funcao);
+          if (p.funcao) set(r, C_FUNCAO, p.funcao);
           const entP = fracao(p.entrada);
-          if (entP !== null) set(r, L + 4, entP);
+          if (entP !== null) set(r, C_ENT, entP);
           const saiP = fracao(p.saida);
-          if (saiP !== null) set(r, L + 5, saiP);
+          if (saiP !== null) set(r, C_SAI, saiP);
           formulasDaLinha(r, { saida: false, funcao: false, funcaoPosicao: true });
           r++;
           continue;
         }
 
-        set(r, 1, p.vaga ? String(p.mat) : Number(p.mat));
-        set(r, 2, p.nome);
-        if (p.ch) set(r, L + 2, Number(p.ch));
-        if (p.equipe) set(r, L + 3, p.equipe);
+        set(r, C_MAT, p.vaga ? String(p.mat) : Number(p.mat));
+        set(r, C_NOME, p.nome);
+        if (p.funcao) set(r, C_FUNCAO, p.funcao);
+        if (p.ch) set(r, C_CH, Number(p.ch));
+        if (p.equipe) set(r, C_EQUIPE, p.equipe);
         const ent = fracao(p.entrada);
         if (ent !== null) {
-          set(r, L + 4, ent); horas.push([r, L + 4]);
+          set(r, C_ENT, ent); horas.push([r, C_ENT]);
           const sai = p.saida ? fracao(p.saida) : saidaFracao(p.entrada, p.ch);
-          if (sai !== null) { set(r, L + 5, sai); horas.push([r, L + 5]); }
+          if (sai !== null) { set(r, C_SAI, sai); horas.push([r, C_SAI]); }
         }
 
         /* Os dias já lançados.
@@ -388,6 +404,12 @@
     return [
       ['GERENCIADOR DE FOLGAS — COMO PREENCHER'],
       [`Modelo gerado para ${MESES[mes0]} de ${ano} (${D} dias).`],
+      [],
+      ['0. COMO A PLANILHA ESTÁ ORGANIZADA'],
+      ['   Da esquerda para a direita: MATRÍCULA, NOME, FUNÇÃO, ENTRADA, SAÍDA, CH e aí os dias.'],
+      ['   Essas seis colunas e as quatro linhas de cabeçalho ficam congeladas: role o mês até'],
+      ['   o dia 31 que elas continuam na tela. Depois dos dias ficam FOLGA AGRUPADA, EQUIPE e'],
+      ['   CONFERIR, que são de uso raro ou só avisam quando há problema.'],
       [],
       ['1. NÃO MEXA NA LINHA DAS DATAS'],
       ['   O painel acha o mês por ela. Apagar um dia, transformar a data em texto ou'],
@@ -720,13 +742,24 @@
     /* O formato de hora vem DEPOIS das fórmulas: a saída é uma delas, e
        sem o formato o Excel mostraria 0,5 no lugar de 12:00. */
     for (const [r, c] of aba.horas) { const cel = ws[ref(r, c)]; if (cel) cel.z = 'hh:mm'; }
-    const cols = new Array(aba.ultimaColuna).fill(null).map(() => ({ wch: 5 }));
-    cols[0] = { wch: 12 };
-    cols[1] = { wch: 30 };
-    for (let c = aba.L + 1; c <= aba.L + 5; c++) cols[c - 1] = { wch: 14 };
+    /* Larguras.
+
+       As seis da esquerda são as que ficam sempre na tela, então somam o
+       menos possível: juntas cabem em pouco mais de um terço de um
+       monitor comum, deixando o resto para os dias. A de CONFERIR fica
+       larga porque, quando tem texto, é um texto que precisa ser lido. */
+    const cols = new Array(aba.ultimaColuna).fill(null).map(() => ({ wch: 4.5 }));
+    const larg = { 1: 11, 2: 28, 3: 20, 4: 8, 5: 8, 6: 5 };
+    for (const [c, w] of Object.entries(larg)) cols[Number(c) - 1] = { wch: w };
+    cols[aba.L] = { wch: 10 };            // FOLGA AGRUPADA
+    cols[aba.L + 1] = { wch: 8 };         // EQUIPE
+    cols[aba.L + 2] = { wch: 52 };        // CONFERIR
     for (let c = COL_CH; c <= COL_CH + 2; c++) cols[c - 1] = { wch: 14 };
     ws['!cols'] = cols;
-    ws['!freeze'] = { xSplit: 2, ySplit: 4 };
+    /* Congela as seis colunas de identidade e as quatro linhas de
+       cabeçalho: rolar o mês até o dia 31 sem perder de vista de quem é
+       a linha é o que faz a diferença entre conferir e adivinhar. */
+    ws['!freeze'] = { xSplit: 6, ySplit: 4 };
     return ws;
   }
 
@@ -786,6 +819,7 @@
     const wb = XLSX.utils.book_new();
     const sub = subtitulo || `${base ? base + ' · ' : ''}${MESES[mes0]} de ${ano}`;
     const usados = new Set();
+    const nomesFinais = [];
     for (const a of abas) {
       /* O Excel não aceita aba com mais de 31 caracteres, nem com
          : \ / ? * [ ], nem duas com o mesmo nome. Um turno chamado
@@ -798,6 +832,10 @@
         nome = nome.slice(0, 28) + ' ' + n;
       }
       usados.add(nome.toUpperCase());
+      /* O nome que a aba REALMENTE recebeu. "RAMPA / CARGA" vira
+         "RAMPA - CARGA" aqui dentro, e quem for congelar o painel
+         depois precisa procurar pelo nome gravado, não pelo pedido. */
+      nomesFinais.push(nome);
       const aba = montarAba({
         titulo: a.titulo || nome, subtitulo: sub, ano, mes0,
         grupos: a.grupos || [], exemplo: false,
@@ -805,6 +843,9 @@
       });
       XLSX.utils.book_append_sheet(wb, folhaDe(aba), nome);
     }
+    /* Só as abas de escala ganham painel congelado; a BD e as
+       instruções não têm 38 colunas de dia para esconder nada. */
+    wb._abasEscala = nomesFinais;
     if (efetivo) XLSX.utils.book_append_sheet(wb, folhaBD(efetivo, base), 'BD');
     if (instrucoes) {
       const wsInstr = XLSX.utils.aoa_to_sheet(abaInstrucoes(ano, mes0));
@@ -820,15 +861,54 @@
       + `${base ? '_' + base : ''}_${ano}-${mm}${preenchido ? '_com_efetivo' : ''}.xlsx`;
   }
 
+  /* A gravação final.
+
+     O SheetJS não escreve painel congelado nem marca o livro para
+     recalcular ao abrir, e as duas coisas fazem falta: sem congelar, uma
+     escala de 38 colunas de dia esconde a matrícula assim que se rola
+     para o dia 20; sem recalcular, um leitor que não calcule sozinho
+     mostra as fórmulas vazias.
+
+     Quem sabe reescrever o zip é o motor — é o mesmo escritor que já
+     devolve a planilha preenchida no download das folgas. Faltando ele,
+     grava-se o arquivo como o SheetJS o produziu: perde o congelamento,
+     não perde o conteúdo. */
+  async function gravar(wb, nome, abasDaEscala) {
+    const E = typeof FolgaEngine !== 'undefined' ? FolgaEngine
+      : (typeof window !== 'undefined' ? window.FolgaEngine : null);
+    if (!E || typeof E.finalizarXlsx !== 'function') { XLSX.writeFile(wb, nome); return; }
+    const paineis = {};
+    for (const aba of abasDaEscala || []) paineis[aba] = CANTO_CONGELADO;
+    try {
+      const bytes = await E.finalizarXlsx(XLSX.write(wb, { bookType: 'xlsx', type: 'array' }), { paineis });
+      baixarBytes(bytes, nome);
+    } catch (e) {
+      console.warn('[folgas-modelos] não consegui congelar os painéis:', e && e.message);
+      XLSX.writeFile(wb, nome);
+    }
+  }
+
+  /* Primeira célula que rola: as seis colunas de identidade e as quatro
+     linhas de cabeçalho ficam presas. */
+  const CANTO_CONGELADO = 'G5';
+
+  function baixarBytes(bytes, nome) {
+    const url = URL.createObjectURL(new Blob([bytes],
+      { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
+    const a = document.createElement('a');
+    a.href = url; a.download = nome; document.body.appendChild(a); a.click();
+    a.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
   function baixar(id, opts = {}) {
     const wb = construir(id, opts);
-    XLSX.writeFile(wb, nomeArquivo(id, {
+    return gravar(wb, nomeArquivo(id, {
       ano: opts.ano, mes0: opts.mes0, base: opts.base, preenchido: !!opts.pessoasPorAba,
-    }));
+    }), MODELOS[id].abas);
   }
 
   const api = { MODELOS, CH_REGRAS, MESES, construir, construirLivre, baixar, montarAba, nomeArquivo,
-    folhaBD, linhasParaDigitar, colLetra,
+    folhaBD, linhasParaDigitar, colLetra, gravar, CANTO_CONGELADO,
     diasNoMes, serialDe, fracao, saidaFracao, DIAS_PREV, COL_CH,
     construirCursos, baixarCursos, feriadosNacionais, feriadosDoMes, pascoa };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

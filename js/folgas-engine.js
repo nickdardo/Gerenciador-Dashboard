@@ -365,12 +365,39 @@
         }
         const hdr = dr.r - 1;
         const lastCur = Math.max(...cur);
-        const find = (pred) => { for (let c = lastCur + 1; c <= maxCol; c++) if (pred(norm(get(hdr, c)))) return c; return 0; };
+        const firstCur = Math.min(...cur, ...prevCols.length ? prevCols : [lastCur]);
+
+        /* As colunas de apoio podem estar antes dos dias.
+
+           Nas escalas que esta operação sempre usou elas ficam depois do
+           mês, e é lá que se procura primeiro — nada muda para nenhum
+           arquivo que já existe.
+
+           Mas quem preenche a escala olha para a função, o horário e a
+           carga horária da linha o tempo todo, e depois de 38 colunas de
+           dia nenhuma delas está na tela: a planilha exportada do painel
+           parecia um bloco de linhas vazias. Pô-las à esquerda, ao lado
+           do nome, é o que a torna legível — e isso só funciona se o
+           motor souber procurar ali.
+
+           A busca à esquerda é FALLBACK, nunca atalho: só acontece
+           quando a coluna não existe depois dos dias. Assim um arquivo
+           antigo com "CH" dos dois lados continua lendo o lado de
+           sempre. Começa na coluna 3 para não topar com matrícula e
+           nome, e olha as duas linhas de cabeçalho porque os modelos
+           usam ora uma, ora outra. */
+        const olha = (pred, de, ate, linhas) => {
+          for (let c = de; c <= ate; c++) for (const lr of linhas) if (pred(norm(get(lr, c)))) return c;
+          return 0;
+        };
+        const find = (pred) => olha(pred, lastCur + 1, maxCol, [hdr])
+          || olha(pred, 3, firstCur - 1, [hdr, dr.r]);
         const goldCol = find((s) => s === 'FOLGAAGRUPADA');
         const chCol = find((s) => s === 'CARGAHORARIA' || s === 'CH');
         const teamCol = find((s) => s === 'EQUIPE');
-        let entCol = 0;
-        for (let c = lastCur + 1; c <= maxCol; c++) if (norm(get(dr.r + 1, c)) === 'ENTRADA' || norm(get(dr.r, c)) === 'ENTRADA') { entCol = c; break; }
+        const ehEntrada = (s) => s === 'ENTRADA';
+        const entCol = olha(ehEntrada, lastCur + 1, maxCol, [dr.r + 1, dr.r])
+          || olha(ehEntrada, 3, firstCur - 1, [hdr, dr.r]);
 
         /* A coluna de aniversário.
 
@@ -1519,6 +1546,87 @@
      Map de caminho da aba para Map de linha para Map de coluna para valor.
      Separado de buildXlsx porque o planejador de cursos precisa do mesmo
      mecanismo para devolver a programação com as datas preenchidas. */
+  /* Congelar painéis e mandar recalcular ao abrir.
+
+     Duas coisas que o arquivo precisa ter e que o SheetJS não escreve:
+     ele não emite <pane> nenhum (nem por `!freeze` nem por `!views` —
+     essas propriedades existem na edição paga) e não marca o livro para
+     recalcular na abertura.
+
+     A primeira é o que torna uma escala de 38 colunas de dia utilizável:
+     sem congelar, rolar até o dia 31 esconde a matrícula e o nome, e
+     quem preenche passa a contar linhas. A segunda garante que as
+     fórmulas tenham valor em qualquer leitor, não só no Excel.
+
+     Isto vive aqui, e não no gerador de modelos, porque o escritor de
+     ZIP é daqui: é o mesmo que já reescreve a planilha na hora de
+     baixar a escala preenchida.
+
+     `paineis` mapeia nome de aba para a célula do canto ("G5"); aba que
+     não estiver no mapa fica como está. */
+  async function finalizarXlsx(buf, { paineis = {}, calcular = true } = {}) {
+    const entries = readZip(buf);
+    const byName = new Map(entries.map((e) => [e.name, e]));
+    const dec = new TextDecoder(), enc = new TextEncoder();
+    const txt = async (n) => (byName.has(n) ? dec.decode(await entryBytes(byName.get(n))) : null);
+
+    /* Nome de aba -> caminho do XML, pelo mesmo par workbook.xml +
+       rels que loadWorkbook usa. Sem isso só daria para congelar todas
+       as abas iguais, e a aba BD não quer seis colunas congeladas. */
+    const porCaminho = new Map();
+    const wbXml = await txt('xl/workbook.xml');
+    const relsXml = await txt('xl/_rels/workbook.xml.rels');
+    if (wbXml && relsXml) {
+      const relMap = {};
+      for (const m of relsXml.matchAll(/<Relationship\s[^>]*>/g)) {
+        const id = attr(m[0], 'Id'); let tgt = attr(m[0], 'Target');
+        relMap[id] = tgt.startsWith('/') ? tgt.slice(1) : 'xl/' + tgt.replace(/^\.\//, '');
+      }
+      for (const m of wbXml.matchAll(/<sheet\s[^>]*>/g)) {
+        const nome = attr(m[0], 'name'), caminho = relMap[attr(m[0], 'r:id')];
+        if (caminho && paineis[nome]) porCaminho.set(caminho, paineis[nome]);
+      }
+    }
+
+    const out = [];
+    for (const e of entries) {
+      if (porCaminho.has(e.name)) {
+        out.push({ name: e.name, time: e.time, date: e.date,
+          data: enc.encode(comPainelCongelado(dec.decode(await entryBytes(e)), porCaminho.get(e.name))) });
+      } else if (calcular && e.name === 'xl/workbook.xml') {
+        let xml = dec.decode(await entryBytes(e));
+        if (/<calcPr\b/.test(xml)) { if (!/fullCalcOnLoad=/.test(xml)) xml = xml.replace(/<calcPr\b/, '<calcPr fullCalcOnLoad="1"'); }
+        else xml = xml.replace('</workbook>', '<calcPr fullCalcOnLoad="1"/></workbook>');
+        out.push({ name: e.name, time: e.time, date: e.date, data: enc.encode(xml) });
+      } else out.push(e);
+    }
+    return writeZip(out);
+  }
+
+  function comPainelCongelado(xml, celula) {
+    const m = /^([A-Z]+)(\d+)$/.exec(String(celula || '').toUpperCase());
+    if (!m) return xml;
+    let x = 0;
+    for (const ch of m[1]) x = x * 26 + (ch.charCodeAt(0) - 64);
+    const y = Number(m[2]) - 1;
+    const pane = `<pane xSplit="${x - 1}" ySplit="${y}" topLeftCell="${m[1]}${m[2]}"`
+      + ` activePane="bottomRight" state="frozen"/>`
+      + `<selection pane="bottomRight" activeCell="${m[1]}${m[2]}" sqref="${m[1]}${m[2]}"/>`;
+    /* O <pane> tem de ser o PRIMEIRO filho de <sheetView>, pelo esquema
+       do OOXML. Fora de ordem, o Excel recusa o arquivo inteiro com
+       "conteúdo ilegível" — não ignora a tag, recusa o arquivo. */
+    if (/<sheetView\b[^>]*\/>/.test(xml)) {
+      return xml.replace(/<sheetView\b([^>]*)\/>/, `<sheetView$1>${pane}</sheetView>`);
+    }
+    if (/<sheetView\b[^>]*>/.test(xml)) {
+      return xml.replace(/(<sheetView\b[^>]*>)/, `$1${pane}`);
+    }
+    /* Sem <sheetViews> o bloco entra antes de <sheetFormatPr> ou de
+       <sheetData>, que são os vizinhos que o esquema permite. */
+    const alvo = /<sheetFormatPr\b/.test(xml) ? '<sheetFormatPr' : '<sheetData';
+    return xml.replace(alvo, `<sheetViews><sheetView workbookViewId="0">${pane}</sheetView></sheetViews>${alvo}`);
+  }
+
   async function patchWorkbook(wb, bySheet) {
     const dec = new TextDecoder(), enc = new TextEncoder();
     const out = [];
@@ -1557,6 +1665,6 @@
   const api = { loadWorkbook, buildModel, generate, validate, groupTSV, buildXlsx, defaultSettings, kind, quebraSequencia, eff, colName, DOW, MESES,
     loadCursos, indexarCursos, aplicarCursos, limparCursos, matNum, dataCurso, patchWorkbook,
     REGIMES, REGIME_PADRAO, regimeDe, requirement, serialToDate, marcarRepetidos, chaveNome,
-    aplicarAniversarios, diaMes, acharColunaAniversario };
+    aplicarAniversarios, diaMes, acharColunaAniversario, finalizarXlsx };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.FolgaEngine = api;
 })(typeof window !== 'undefined' ? window : globalThis);
