@@ -345,6 +345,87 @@ const TOTAL = DIMENSIONAMENTO.reduce((n, l) => n + l[4], 0);
       eq(r.falta, 1, 'a segunda posição continua pedindo alguém de 3h');
     }
 
+    sec('9e. Função abreviada no arquivo, por extenso no cadastro');
+    {
+      /* O print da BEL: quatro posições de SUPERVISOR OP. vazias, os
+         quatro supervisores logo abaixo sem horário nenhum, mesma CH,
+         mesmo grupo. A redução a família resolve ponto, acento, artigo
+         e nível romano — não resolve abreviatura, e "SUPERVISOR OP"
+         nunca seria igual a "SUPERVISOR OPERACOES".
+
+         A regra nova é estrutural: mesmo número de palavras, cada
+         palavra prefixo da outra. Sem dicionário, porque dicionário
+         envelhece e cada base abrevia do seu jeito. */
+      const r = await page.evaluate(() => {
+        window.escalaFuncaoGrupoDoColab = () => ({ label: 'Supervisores' });
+        window.escalaEntradaEfetivaDoColab = (c) => c.entrada_manual || '';
+        const vagas = [
+          { grupo: 'Supervisores', funcaoDim: 'SUPERVISOR OP.', jornada: 7, entrada: '00:00', saida: '07:00' },
+          { grupo: 'Supervisores', funcaoDim: 'SUPERVISOR OP.', jornada: 7, entrada: '10:00', saida: '17:00' },
+        ];
+        const gente = [
+          { matricula: '160590', nome: 'ALAN', entrada_manual: '' },
+          { matricula: '160980', nome: 'LAERCIO', entrada_manual: '' },
+        ];
+        window.eoColabs = new Map([
+          ['160590', { nome: 'ALAN', funcao: 'SUPERVISOR DE OPERAÇÕES', ch: 210, station: 'BEL' }],
+          ['160980', { nome: 'LAERCIO', funcao: 'SUPERVISOR DE OPERAÇÕES', ch: 210, station: 'BEL' }],
+        ]);
+        const c = escalaCasarVagasComPessoas(vagas, gente, 2027, 1, 31);
+        return {
+          alocados: c.atribuicoes.length,
+          horarios: c.atribuicoes.map((a) => `${a.entrada}–${a.saida}`).sort(),
+          trocas: c.trocasDeFuncao.length,
+          falta: c.porHorario.reduce((n, h) => n + h.falta, 0),
+          naoCasaram: c.naoCasaram.length,
+          compat: [
+            escalaCompatFuncoes('SUPERVISOR OP.', 'SUPERVISOR DE OPERAÇÕES'),
+            escalaCompatFuncoes('LIDER OP.', 'LÍDER DE OPERAÇÕES'),
+            escalaCompatFuncoes('AUX. RAMPA I', 'AUXILIAR DE RAMPA'),
+            escalaCompatFuncoes('SUPERVISOR OPERADOR', 'SUPERVISOR OPERACOES'),
+            escalaCompatFuncoes('ASG LIMPEZA', 'ENC LIMPEZA'),
+            escalaCompatFuncoes('AUX RAMPA', 'AUX RAMPA EXTRA'),
+            escalaCompatFuncoes('A LIMPEZA', 'AGENTE LIMPEZA'),
+          ],
+        };
+      });
+      eq(r.alocados, 2, 'os dois supervisores entram nas duas posições');
+      eq(r.horarios.join(' · '), '00:00–07:00 · 10:00–17:00',
+        'e levam o horário do dimensionamento, que era o que não estava acontecendo');
+      eq(r.trocas, 0, 'não é troca de função: é a mesma função escrita de dois jeitos');
+      eq(r.falta, 0, 'nenhuma posição fica descoberta com gente parada ao lado');
+      eq(r.naoCasaram, 0, 'e não há descompasso a relatar');
+
+      /* O que a regra NÃO pode aproximar importa tanto quanto. */
+      eq(r.compat[0], 1, 'SUPERVISOR OP. casa com SUPERVISOR DE OPERAÇÕES');
+      eq(r.compat[1], 1, 'LIDER OP. casa com LÍDER DE OPERAÇÕES');
+      eq(r.compat[2], 1, 'AUX. RAMPA I casa com AUXILIAR DE RAMPA');
+      eq(r.compat[3], 0, 'OPERADOR e OPERACOES continuam funções diferentes');
+      eq(r.compat[4], 0, 'ASG não vira ENC');
+      eq(r.compat[5], 0, 'uma palavra a mais é outra função');
+      eq(r.compat[6], 0, 'uma letra não abrevia nada');
+    }
+
+    sec('9f. Quando não casa mesmo, a tela diz o que ficou de cada lado');
+    {
+      /* "4 SEM GENTE" com quatro pessoas paradas não é diagnóstico: é o
+         sintoma. O que resolve é saber que a posição pede uma função e
+         a CH e que quem sobrou tem outras. */
+      const r = await page.evaluate(() => {
+        const vagas = [{ grupo: 'Limpeza', funcaoDim: 'ENC. LIMPEZA', jornada: 6, entrada: '05:00', saida: '11:00' }];
+        const gente = [{ matricula: '1', nome: 'ASG UM', entrada_manual: '05:00' }];
+        window.escalaFuncaoGrupoDoColab = () => ({ label: 'Limpeza' });
+        window.eoColabs = new Map([['1', { nome: 'ASG UM', funcao: 'ASG LIMPEZA', ch: 90, station: 'GRU' }]]);
+        const c = escalaCasarVagasComPessoas(vagas, gente, 2026, 11, 30);
+        return c.naoCasaram;
+      });
+      eq(r.length, 1, 'o descompasso é relatado, grupo a grupo');
+      ok(/ENC. LIMPEZA/.test((r[0] || {}).vagas.join()), 'dizendo a função que a posição pede');
+      ok(/6h\/dia/.test((r[0] || {}).vagas.join()), 'com a carga que ela exige');
+      ok(/ASG LIMPEZA/.test((r[0] || {}).pessoas.join()), 'e a função de quem ficou sem posição');
+      ok(/3h\/dia/.test((r[0] || {}).pessoas.join()), 'com a carga que essa pessoa tem');
+    }
+
     sec('9. Nenhum erro de script');
     ok(erros.length === 0, 'a página rodou sem exceção' + (erros.length ? ': ' + erros.join(' | ') : ''));
   } finally {

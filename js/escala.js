@@ -1196,6 +1196,14 @@ function escalaGradeRenderShell(el, ano, mesNum, diasNoMes) {
         </div>
         ${escalaFiltroDiaHTML(ano, mesNum, diasNoMes)}
         <div>
+          <label style="font-size:10.5px;color:var(--text-muted);display:block;margin-bottom:3px">Regime de folgas</label>
+          <select class="adh-month-select" onchange="escalaSetRegimeFolgas(this.value)"
+            title="5x2 usa o mesmo motor que distribui as folgas do Excel exportado; 6x1 usa o gerador desta tela, pelo teto de horas da CH">
+            <option value="5x2" ${escalaRegimeFolgas() === '5x2' ? 'selected' : ''}>5x2 — 2 folgas por semana</option>
+            <option value="6x1" ${escalaRegimeFolgas() === '6x1' ? 'selected' : ''}>6x1 — pelo teto da CH</option>
+          </select>
+        </div>
+        <div>
           <label style="font-size:10.5px;color:var(--text-muted);display:block;margin-bottom:3px">Piso de cobertura</label>
           <select class="adh-month-select" onchange="escalaSetFatorPiso(this.value)"
             title="Quanto do efetivo sustentável precisa estar de pé mesmo no dia mais fraco de cada grupo+turno. Mais alto protege a operação e gera menos folgas; mais baixo libera folgas mas aperta a cobertura.">
@@ -1859,6 +1867,13 @@ function escalaChipsFiltros() {
   if (typeof escalaFiltroDiaAtivo === 'function' && escalaFiltroDiaAtivo()) {
     const f = escalaFiltroDia();
     add(`Dia ${f.dia} · ${f.modo === 'folga' ? 'de folga' : 'trabalhando'}`, 'Filtrar por dia');
+  }
+
+  /* O regime decide quantas folgas cada pessoa recebe e por qual
+     motor. Vale como chip porque é a diferença entre dois meses
+     parecerem errados um em relação ao outro. */
+  if (typeof escalaRegimeFolgas === 'function' && escalaRegimeFolgas() !== ESCALA_REGIME_PADRAO) {
+    add('Folgas 6x1', 'Regime de folgas');
   }
 
   const piso = typeof escalaFatorPiso === 'function' ? escalaFatorPiso() : 0.85;
@@ -2606,7 +2621,7 @@ function escalaSetorDaPessoa(c, ano, mesNum, diasNoMes) {
   let semFuncao = null;
   for (const [, h] of malha) {
     if (h.entrada !== entrada) continue;
-    if (escalaFamiliaDaFuncao(h.funcao) === fam) return h.setor || 'Sem setor';
+    if (escalaCompatFuncoes(h.funcao, fam)) return h.setor || 'Sem setor';
     if (!semFuncao) semFuncao = h.setor || 'Sem setor';
   }
   return semFuncao || 'Sem setor';
@@ -3140,7 +3155,10 @@ function escalaPedidosDoGrupo(grupo) {
   const malha = escalaMalhaDoDimensionamento().get(grupo);
   const r = { total: 0, extra: 0, dim: 0 };
   if (!malha) return r;
-  for (const [, h] of malha) { r.total += h.pedido; r.extra += h.extra; }
+  /* Sem as guardas, um horário sem `extra` (posição antiga, ou malha
+     montada por outro caminho) propaga NaN e a faixa do grupo passa a
+     anunciar "NaN horários dimensionados". */
+  for (const [, h] of malha) { r.total += Number(h.pedido) || 0; r.extra += Number(h.extra) || 0; }
   r.dim = r.total - r.extra;
   return r;
 }
@@ -3181,12 +3199,18 @@ function escalaVagasVaziasDoGrupo(grupo, gente, ano, mesNum, diasNoMes) {
   }
 
   const vazias = [];
+  /* A posição vazia precisa de nome próprio para que a folga projetada
+     nela sobreviva a um F5: é com esta chave que ela é gravada e
+     reencontrada. A numeração segue a ordem em que a tela desenha, a
+     mesma que a geração percorre. */
+  let iv = 0;
   for (const [, h] of malha) {
     const tem = Math.min(h.pedido, cobertas.get(h.entrada) || 0);
     cobertas.set(h.entrada, (cobertas.get(h.entrada) || 0) - tem);
     for (let i = 0; i < h.pedido - tem; i++) {
       vazias.push({ entrada: h.entrada, saida: h.saida, jornada: h.jornada,
-                    funcao: h.funcao || [...h.funcoes][0] || '', grupo });
+                    funcao: h.funcao || [...h.funcoes][0] || '', grupo,
+                    chave: escalaChaveVaga(grupo, h.entrada, h.saida, iv++) });
     }
   }
   return vazias;
@@ -3444,7 +3468,7 @@ function escalaGradeEnxutaHTML(ano, mesNum, diasNoMes) {
 
        Conta quem TRABALHA: folga, férias, afastamento e curso saem da
        conta, porque nenhum deles cobre operação. */
-    if (gente.length) {
+    if (gente.length || vazias.length) {
       const porDia = new Array(diasNoMes).fill(0);
       for (const c of gente) {
         const conteudo = escalaConteudoDoMes(c, ano, mesNum, diasNoMes);
@@ -3452,6 +3476,18 @@ function escalaGradeEnxutaHTML(ano, mesNum, diasNoMes) {
           if (!ESCALA_STATUS_AUSENTE.has(conteudo[d].status || '')) porDia[d]++;
         }
       }
+      /* A posição ainda sem colaborador conta como gente no posto, menos
+         nos dias em que a geração reservou folga nela. É o que torna a
+         linha uma PREVISÃO do mês inteiro em vez de um retrato só de
+         quem já foi alocado — e é o mesmo critério do TOTAL TRABALHANDO
+         da planilha exportada, para os dois números não discordarem. */
+      for (const v of vazias) {
+        for (let d = 0; d < diasNoMes; d++) {
+          const st = window._escalaDias.get(`${v.chave}|${d + 1}`)?.status;
+          if (!ESCALA_STATUS_AUSENTE.has(st || '')) porDia[d]++;
+        }
+      }
+      const total = gente.length + vazias.length;
       const menor = Math.min(...porDia), maior = Math.max(...porDia);
       let celulas = '';
       for (let d = 1; d <= diasNoMes; d++) {
@@ -3464,14 +3500,15 @@ function escalaGradeEnxutaHTML(ano, mesNum, diasNoMes) {
            é onde a cobertura quebra primeiro. */
         const marca = (n === menor && menor !== maior) ? ' magro' : '';
         celulas += `<td class="cel${cls} escala-cob-cel${marca}" style="border:${BORDA}"`
-          + ` title="${n} de ${gente.length} trabalhando no dia ${d}">${n}</td>`;
+          + ` title="${n} de ${total} trabalhando no dia ${d}`
+          + `${vazias.length ? ` (${vazias.length} ainda sem colaborador)` : ''}">${n}</td>`;
       }
       html += `<tr class="escala-enx-cobertura">
         <td class="escala-enx-fix col-mat" style="border:${BORDA}"></td>
         <td class="escala-enx-fix col-nome rot" style="border:${BORDA}">Trabalhando por dia</td>
         <td class="fn" style="border:${BORDA}"></td>
         ${cHora('')}
-        <td class="n ch" style="border:${BORDA}">${gente.length}</td>
+        <td class="n ch" style="border:${BORDA}">${total}</td>
         ${celulas}
         <td class="n sel" style="border:${BORDA}"></td>
         <td class="n sel" style="border:${BORDA}"></td>
@@ -3517,8 +3554,12 @@ function escalaGradeEnxutaHTML(ano, mesNum, diasNoMes) {
             const dataISO = `${ano}-${String(mesNum).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
             const fer = window._escalaFeriados?.get(dataISO);
             const cls = fer ? ' fer' : dow === 0 ? ' dom' : dow === 6 ? ' sab' : '';
-            dias += `<td class="cel${cls}" style="border:${BORDA}"`
-              + ` title="${escalaEscapeAttr(fer ? fer.nome : '')}"></td>`;
+            const st = window._escalaDias.get(`${v.chave}|${d}`)?.status || '';
+            /* A folga projetada da posição vazia aparece esmaecida: é
+               previsão, não lançamento de ninguém, e quem olha precisa
+               ver a diferença sem precisar perguntar. */
+            dias += `<td class="cel${cls}${st ? ' escala-cel-projetada' : ''}" style="border:${BORDA}"`
+              + ` title="${escalaEscapeAttr(st ? `Folga projetada para esta posição no dia ${d}` : (fer ? fer.nome : ''))}">${st}</td>`;
           }
           return dias;
         })()}
@@ -4552,6 +4593,7 @@ async function escalaAlocarGrupo(grupo) {
           : '')
       + ` — detalhe no console.`,
       semGente.length || semPosicao ? 'aviso' : 'ok');
+    escalaRelatarNaoCasaram(r.naoCasaram);
     if (r.trocasDeFuncao.length) {
       console.log([`[escala/${grupo}] posição coberta por função diferente:`,
         ...r.trocasDeFuncao.map((t) =>
@@ -5869,9 +5911,17 @@ async function escalaRemoverFolgas(filtro) {
   const base = window._escalaBase, mes = window._escalaMes;
   const matriculas = colabs.map(c => c.matricula);
   const alvos = [];
+  /* A projeção das posições vazias sai junto quando se remove a escala
+     inteira. Ela só existe para dar a conta do dia; sobrevivendo à
+     remoção, a faixa continuaria mostrando folgas de posição num mês
+     que acabou de ser zerado. Num recorte de grupo ela fica, porque
+     recorte não é limpeza. */
+  const limparProjecao = !filtro;
   for (const [chave, registro] of window._escalaDias) {
     const mat = chave.split('|')[0];
-    if (matriculas.includes(mat) && (registro.status === 'F' || registro.status === 'FA')) alvos.push(chave);
+    const ehFolga = registro.status === 'F' || registro.status === 'FA';
+    if (!ehFolga) continue;
+    if (matriculas.includes(mat) || (limparProjecao && escalaEhChaveVaga(mat))) alvos.push(chave);
   }
   if (!alvos.length) { escalaMsg(`Nenhuma folga marcada em ${rotulo || 'nesta escala'} pra remover.`); return; }
 
@@ -5886,6 +5936,12 @@ async function escalaRemoverFolgas(filtro) {
       .in('matricula', matriculas.slice(i, i + LOTE))
       .in('status', ['F', 'FA']);
     if (error) { escalaMsg('Erro ao remover folgas: ' + error.message, true); return; }
+  }
+  if (limparProjecao && alvos.some((k) => escalaEhChaveVaga(k.split('|')[0]))) {
+    const { error } = await db.from('escala_dia').delete()
+      .eq('base', base).eq('mes', mes).eq('cenario', escalaCenario())
+      .eq('origem', 'auto-vaga');
+    if (error) { escalaMsg('Erro ao remover a projeção das posições: ' + error.message, true); return; }
   }
   alvos.forEach(chave => window._escalaDias.delete(chave));
 
@@ -5998,10 +6054,270 @@ function escalaDisponiveisNoDia(membros, dia, ano, mesNum, escalaDiasCalc) {
   return n;
 }
 
+/* ══════════════════════════════════════════════════════
+   O REGIME DE FOLGAS DA ESCALA — e por que há dois geradores
+
+   O painel nasceu 6x1 e tem um gerador próprio para isso: ele deriva a
+   meta do mês do teto de horas da CH (150h com jornada de 6h dão 25
+   dias trabalhados, logo 5 ou 6 folgas), espalha pela sobra de
+   cobertura do turno e garante o domingo no fim. Funciona, está
+   medido, e continua valendo para quem é 6x1.
+
+   O 5x2 não é esse gerador com outro número. A regra é por SEMANA de
+   segunda a domingo, com duas folgas em cada uma, e as duas pontas do
+   mês — a semana que começa no mês anterior e a que termina no
+   seguinte — têm tratamento próprio. Quem sabe fazer isso é o motor do
+   Gerenciador de Folgas, que resolve por programação dinâmica e já é o
+   que distribui as folgas da planilha exportada.
+
+   Era exatamente essa a divergência relatada: o Excel saía 5x2 e o
+   painel, no mesmo mês e na mesma base, saía 6x1. Não era bug de
+   cálculo — eram dois cálculos. Agora o regime é uma escolha da tela, e
+   o 5x2 chama o mesmo motor da planilha, para que os dois lados digam
+   a mesma coisa.
+   ══════════════════════════════════════════════════════ */
+const ESCALA_REGIME_PADRAO = '5x2';
+
+function escalaChaveRegime() {
+  return `gde_escala_regime_${window._escalaBase}_${window._escalaMes}_${escalaCenario()}`;
+}
+function escalaRegimeFolgas() {
+  try { return localStorage.getItem(escalaChaveRegime()) || ESCALA_REGIME_PADRAO; }
+  catch (_) { return ESCALA_REGIME_PADRAO; }
+}
+function escalaSetRegimeFolgas(valor) {
+  const r = valor === '6x1' ? '6x1' : '5x2';
+  try { localStorage.setItem(escalaChaveRegime(), r); } catch (_) {}
+  escalaGradeAtualiza();
+  escalaMsg(r === '5x2'
+    ? 'Regime 5x2: 2 folgas em cada semana de segunda a domingo, pelo mesmo motor que distribui as folgas do Excel.'
+    : 'Regime 6x1: a meta do mês sai do teto de horas da CH, com no máximo 6 dias seguidos trabalhando.');
+}
+
+/* Status da escala online → código do motor. É o inverso do mapa que a
+   importação usa, e precisa existir separado porque o afastamento muda
+   de nome entre os dois lados: J aqui, AF lá. */
+const ESCALA_STATUS_PARA_MOTOR = { F: 'F', FA: 'FA', L: 'L', K: 'K', CH: 'CH', J: 'AF' };
+
+/* ══════════════════════════════════════════════════════
+   Gerar folgas pelo motor do Gerenciador
+
+   O motor lê planilha. Em vez de traduzir a escala online para a
+   estrutura interna dele — que mudaria junto com ele e envelheceria em
+   silêncio —, monta-se aqui a MESMA planilha que a exportação monta, em
+   memória, entrega-se ao motor e lê-se o que ele escreveu. É o caminho
+   que a exportação já usa há semanas; usá-lo também aqui é o que
+   garante que painel e Excel não possam divergir.
+
+   As posições sem colaborador entram como VAGA, e é isso que responde
+   "quantos estarão no posto no dia 12?" antes de haver gente: o motor
+   já sabe tratar vaga, conta-a na cobertura e distribui folga nela.
+   ══════════════════════════════════════════════════════ */
+function escalaChaveVaga(grupo, entrada, saida, i) {
+  /* Uma matrícula que não existe, estável e curta. Estável porque a
+     folga da posição é gravada em escala_dia como qualquer outra e
+     precisa ser reencontrada no próximo desenho da tela; curta porque
+     não se sabe a largura da coluna no banco. O prefixo #V é o que
+     permite varrer e apagar só estas. */
+  const txt = `${grupo}|${entrada || ''}|${saida || ''}`;
+  let h = 0;
+  for (let k = 0; k < txt.length; k++) h = (h * 31 + txt.charCodeAt(k)) >>> 0;
+  return `#V${h.toString(36).slice(-4)}-${i}`;
+}
+
+function escalaEhChaveVaga(mat) { return /^#V/.test(String(mat || '')); }
+
+/* As posições vazias de todos os grupos, na ordem em que a tela as
+   desenha, já com a chave que identifica cada uma. */
+function escalaVagasDaEscala(ano, mesNum, diasNoMes) {
+  if (!escalaEhCapacity()) return [];
+  const todos = window._escalaColabs || [];
+  const vagas = [];
+  for (const [grupo] of escalaMalhaDoDimensionamento()) {
+    const gente = todos.filter((c) => escalaFuncaoGrupoDoColab(c).label === grupo);
+    vagas.push(...escalaVagasVaziasDoGrupo(grupo, gente, ano, mesNum, diasNoMes));
+  }
+  return vagas;
+}
+
+async function escalaGerarFolgasPeloMotor(grupoFiltro, colabs, rotuloFiltro) {
+  const E = window.FolgaEngine;
+  if (typeof XLSX === 'undefined' || !E || typeof FolgaModelos === 'undefined') {
+    escalaMsg('O motor de folgas não carregou — recarregue a página.', true);
+    return;
+  }
+  const base = window._escalaBase, mes = window._escalaMes, cen = escalaCenario();
+  const [ano, mesNum] = mes.split('-').map(Number);
+  const D = new Date(ano, mesNum, 0).getDate();
+
+  /* Uma aba por grupo e, dentro dela, um grupo por horário — a mesma
+     divisão da planilha. O motor equilibra a cobertura DENTRO do grupo,
+     então essa divisão é o que faz as folgas não se amontoarem todas no
+     mesmo turno. */
+  const porGrupo = new Map();
+  const porChave = new Map();
+  let seq = 0;
+  const empacotar = (chaveAba, chaveGrupo, pessoa) => {
+    if (!porGrupo.has(chaveAba)) porGrupo.set(chaveAba, new Map());
+    const g = porGrupo.get(chaveAba);
+    if (!g.has(chaveGrupo)) g.set(chaveGrupo, []);
+    g.get(chaveGrupo).push(pessoa);
+  };
+
+  for (const c of colabs) {
+    const grupo = escalaFuncaoGrupoDoColab(c).label || 'Sem função';
+    const entrada = escalaEntradaEfetivaDoColab(c, ano, mesNum, D) || '';
+    const ch = Number(String(window.eoColabs?.get(c.matricula)?.ch || c.ch_manual || 180).replace(/\D/g, '')) || 180;
+    const saida = escalaSaidaEfetivaDoColab(c, entrada, ch) || '';
+    /* Férias, curso, afastamento e folga batida à mão são células
+       travadas para o motor: ele distribui em volta delas, nunca por
+       cima. Sem isto a geração escreveria folga em cima de férias. */
+    const conteudo = escalaConteudoDoMes(c, ano, mesNum, D);
+    const dias = conteudo.map((x) => ESCALA_STATUS_PARA_MOTOR[(x && x.status) || ''] || '');
+    /* A matrícula de verdade vai na planilha sempre que o motor souber
+       lê-la: ele exige número a partir de 1000, que é o formato do
+       cadastro. Matrícula curta ou com letra ganha uma chave de
+       trabalho, pelo mesmo mecanismo das posições vazias — o que importa
+       é poder devolver a folga à pessoa certa depois. */
+    const mat = String(c.matricula || '').trim();
+    const numerica = /^\d+$/.test(mat) && Number(mat) >= 1000;
+    const chave = numerica ? mat : `C-${String(++seq).padStart(4, '0')}`;
+    porChave.set(chave, { tipo: 'pessoa', matricula: c.matricula });
+    empacotar(grupo, `${entrada || 'SEM HORÁRIO'}`, {
+      mat: numerica ? Number(mat) : chave, nome: c.nome || mat, vaga: !numerica,
+      ch, entrada, saida, dias,
+    });
+  }
+
+  /* As posições sem ninguém. Entram na mesma conta de cobertura, que é
+     o que torna a projeção honesta: o dia em que a posição vaga folga é
+     um dia a menos de gente no posto, e é isso que a faixa precisa
+     mostrar. */
+  const vagas = escalaEhCapacity() && !grupoFiltro ? escalaVagasDaEscala(ano, mesNum, D) : [];
+  for (const v of vagas) {
+    /* Duas chaves para a mesma posição, de propósito.
+
+       Dentro da planilha vale o código de vaga que o motor reconhece —
+       uma a três letras, hífen, até quatro dígitos. A chave estável da
+       posição (#V....) não passa nesse crivo: o motor a leria como
+       matrícula desconhecida e devolveria a linha sem identificação
+       nenhuma, que foi o que aconteceu na primeira versão disto, com
+       as folgas das posições sumindo em silêncio.
+
+       A chave estável é a que vai para o banco, porque é ela que
+       sobrevive ao F5 e reencontra a mesma posição na tela. */
+    const local = `V-${String(++seq).padStart(4, '0')}`;
+    porChave.set(local, { tipo: 'vaga', chave: v.chave });
+    empacotar(v.grupo, `${v.entrada || 'SEM HORÁRIO'}`, {
+      mat: local, nome: v.funcao || 'POSIÇÃO', vaga: true,
+      ch: escalaChMensalDaJornada(v.jornada),
+      entrada: v.entrada, saida: v.saida, dias: new Array(D).fill(''),
+    });
+  }
+
+  const abas = [...porGrupo].map(([nome, grupos]) => ({
+    nome, titulo: nome, linhasFormula: 0,
+    grupos: [...grupos].map(([horario, pessoas]) => ({
+      nome: `${nome.toUpperCase()} — ${horario}`, pessoas,
+    })),
+  }));
+  if (!abas.length) { escalaMsg('Não há ninguém para distribuir folga.', true); return; }
+
+  const regime = escalaRegimeFolgas();
+  const wb = FolgaModelos.construirLivre({
+    ano, mes0: mesNum - 1, base, abas, instrucoes: false,
+  });
+  const modelo = E.buildModel(await E.loadWorkbook(XLSX.write(wb, { bookType: 'xlsx', type: 'array' })));
+  const st = Object.assign(E.defaultSettings(), { regime });
+  E.generate(modelo, st, { passes: 4 });
+
+  /* O que o motor escreveu, e SÓ o que ele escreveu: dia que já tinha
+     marcação manual continua como estava. */
+  const inserts = [];
+  /* `currentUser` é global do app.js e pode não existir — fora do app
+     inteiro, ou antes de ele carregar. Lido sem guarda, derruba a
+     geração inteira com "currentUser is not defined". */
+  const quem = currentUserProfile?.id
+    || (typeof currentUser !== 'undefined' ? currentUser?.id : null) || null;
+  let paraVagas = 0;
+  for (const sh of modelo.sheets) for (const b of sh.blocks) for (const g of b.groups) for (const e of g.emps) {
+    const alvo = porChave.get(String(e.mat));
+    if (!alvo) continue;
+    for (let i = 0; i < D; i++) {
+      const cod = e.gen[i];
+      if (!cod || e.manual[i]) continue;
+      if (cod !== 'F' && cod !== 'FA') continue;
+      const matricula = alvo.tipo === 'vaga' ? alvo.chave : alvo.matricula;
+      if (alvo.tipo === 'vaga') paraVagas++;
+      inserts.push({ base, mes, cenario: cen, matricula, dia: i + 1, status: cod,
+        origem: alvo.tipo === 'vaga' ? 'auto-vaga' : 'auto',
+        updated_at: new Date(), updated_by: quem });
+    }
+  }
+
+  if (!inserts.length) {
+    escalaGradeAtualiza();
+    escalaMsg('O motor não achou folga para acrescentar — o mês já está fechado pelas regras do regime ' + regime + '.');
+    return;
+  }
+
+  /* As folgas de posição vaga do run anterior saem antes: a malha pode
+     ter mudado e as chaves com ela, e o que sobrasse viraria folga
+     fantasma contada na faixa sem linha nenhuma na tela. */
+  if (paraVagas) {
+    const velhas = [...window._escalaDias.keys()]
+      .filter((k) => escalaEhChaveVaga(k.split('|')[0]));
+    if (velhas.length) {
+      const { error } = await db.from('escala_dia').delete()
+        .eq('base', base).eq('mes', mes).eq('cenario', cen).eq('origem', 'auto-vaga');
+      if (error) { escalaMsg('Não consegui limpar a projeção anterior das posições: ' + error.message, true); return; }
+      velhas.forEach((k) => window._escalaDias.delete(k));
+    }
+  }
+
+  const BATCH = 200;
+  const loadLabel = document.getElementById('escala-load-label');
+  if (loadLabel) loadLabel.textContent = `Salvando ${inserts.length} folga(s)...`;
+  escalaLoadingAtualiza(0, inserts.length);
+  let salvos = 0;
+  for (let i = 0; i < inserts.length; i += BATCH) {
+    const lote = inserts.slice(i, i + BATCH);
+    const { error } = await db.from('escala_dia').upsert(lote, { onConflict: 'base,mes,cenario,matricula,dia' });
+    if (error) {
+      escalaGradeAtualiza();
+      escalaMsg(`Salvou ${salvos} de ${inserts.length} folga(s) — parou num lote com erro: ${error.message}.`, true);
+      return;
+    }
+    lote.forEach((reg) => window._escalaDias.set(`${reg.matricula}|${reg.dia}`, reg));
+    salvos += lote.length;
+    escalaLoadingAtualiza(salvos, inserts.length);
+  }
+
+  escalaGradeAtualiza();
+  const dePessoas = inserts.length - paraVagas;
+  escalaMsg(`${dePessoas} folga(s) distribuída(s) no regime ${regime}`
+    + (rotuloFiltro ? ` em ${rotuloFiltro}` : '')
+    + (paraVagas ? ` · ${paraVagas} nas posições ainda sem colaborador, para a conta do dia fechar` : '')
+    + ` — mesmo motor que preenche o Excel exportado.`);
+}
+
 async function escalaGerarFolgasAuto(grupoFiltro) {
   if (escalaVerificarTravada()) return;
   const { colabs, rotulo: rotuloFiltro } = escalaFiltrarColabs(grupoFiltro);
   if (!colabs.length) { escalaMsg(grupoFiltro ? `Não achei ninguém em "${rotuloFiltro}".` : 'Adicione pelo menos um colaborador antes.', true); return; }
+
+  /* 5x2 é do motor; 6x1 continua sendo do gerador desta tela. */
+  if (escalaRegimeFolgas() === '5x2') {
+    escalaMostrarLoading(`Distribuindo folgas 5x2 para ${colabs.length} colaborador${colabs.length === 1 ? '' : 'es'}${rotuloFiltro ? ` (${rotuloFiltro})` : ''}...`);
+    try {
+      await escalaGerarFolgasPeloMotor(grupoFiltro, colabs, rotuloFiltro);
+    } catch (e) {
+      console.warn('[escala] motor de folgas falhou:', e && e.stack);
+      escalaGradeAtualiza();
+      escalaMsg(`Não consegui distribuir pelo motor 5x2 (${e && e.message}). Nada foi gravado.`, true);
+    }
+    return;
+  }
 
   escalaMostrarLoading(`Calculando folgas para ${colabs.length} colaborador${colabs.length===1?'':'es'}${rotuloFiltro?` (${rotuloFiltro})`:''}...`);
 
@@ -8629,6 +8945,21 @@ async function escalaExecutarAplicacaoDim(posicoes, mapa) {
     resumo.push(`   fica na escala, visível, mas SEM horário — a Capacity só mostra horário da malha.`);
   }
 
+  /* Posição vazia de um lado, gente parada do outro: dizer quais
+     funções ficaram em cada lado é o que permite consertar antes de
+     aplicar — quase sempre é grafia do arquivo contra grafia do
+     cadastro, ou CH que não corresponde à posição. */
+  if (resultado.naoCasaram.length) {
+    resumo.push(``, `POSIÇÃO VAZIA COM GENTE SOBRANDO — não se reconheceram:`);
+    resultado.naoCasaram.slice(0, 6).forEach((x) => {
+      resumo.push(`   ${x.grupo}`);
+      resumo.push(`      posição pede: ${x.vagas.join(', ')}`);
+      resumo.push(`      disponível:   ${x.pessoas.join(', ')}`);
+    });
+    if (resultado.naoCasaram.length > 6) resumo.push(`   ...e mais ${resultado.naoCasaram.length - 6} grupo(s)`);
+    resumo.push(`   Confira a função no arquivo e no cadastro, e a CH de quem sobrou.`);
+  }
+
   resumo.push(``, `Confirma?`);
   const linhasGap = descobertos.concat(sobrando.length ? [{}] : []);
 
@@ -8761,6 +9092,60 @@ function escalaFamiliaDaFuncao(f) {
     .trim();
 }
 
+/* Duas escritas da mesma função, quando uma delas vem ABREVIADA.
+
+   A redução a família resolve acento, artigo, ponto e nível romano. Não
+   resolve o que a BEL mostrou: o dimensionamento escreve "SUPERVISOR
+   OP." e o cadastro escreve "SUPERVISOR DE OPERAÇÕES". Reduzidas, viram
+   "SUPERVISOR OP" e "SUPERVISOR OPERACOES" — diferentes como strings, a
+   mesma função para qualquer pessoa que trabalhe ali. O efeito era o
+   pior possível: quatro posições de supervisor vazias com os quatro
+   supervisores ao lado, sem horário, e nenhuma explicação na tela.
+
+   Dicionário de abreviaturas eu não quis: envelhece, e cada base
+   abrevia do seu jeito. A regra aqui é estrutural — mesma quantidade de
+   palavras, e cada palavra sendo prefixo da outra ("OP" de
+   "OPERACOES", "ENC" de "ENCARREGADO", "AUX" de "AUXILIAR"). Isso
+   abrange a forma como se abrevia em português sem listar nada.
+
+   O que ela NÃO aproxima importa tanto quanto: "OPERADOR" e "OPERACOES"
+   divergem na quinta letra, nenhuma é prefixo da outra, e continuam
+   funções distintas; "ASG LIMPEZA" e "ENC LIMPEZA" divergem na primeira
+   palavra. Exigir o mesmo número de palavras é o que impede "AUX RAMPA"
+   de casar com "AUX RAMPA EXTRA".
+
+   Devolve 0 (não casam), 1 (casam por abreviatura) ou 2 (idênticas),
+   para que, havendo escolha, a igualdade ganhe da abreviatura. */
+function escalaCompatFuncoes(a, b) {
+  const fa = escalaFamiliaDaFuncao(a), fb = escalaFamiliaDaFuncao(b);
+  if (!fa || !fb) return 0;
+  if (fa === fb) return 2;
+  const pa = fa.split(' '), pb = fb.split(' ');
+  if (pa.length !== pb.length) return 0;
+  for (let i = 0; i < pa.length; i++) {
+    const [curta, longa] = pa[i].length <= pb[i].length ? [pa[i], pb[i]] : [pb[i], pa[i]];
+    /* Uma letra não abrevia nada: "A LIMPEZA" casaria com qualquer
+       função cuja primeira palavra comece com A. */
+    if (curta.length < 2 || !longa.startsWith(curta)) return 0;
+  }
+  return 1;
+}
+
+/* Mesmo relatório, pela via curta: a alocação de um grupo não abre
+   diálogo de conferência, então o aviso vai para a tela e o detalhe
+   para o console. */
+function escalaRelatarNaoCasaram(naoCasaram) {
+  if (!naoCasaram || !naoCasaram.length) return;
+  console.log(['[escala] posição vazia com gente sobrando — não se reconheceram:',
+    ...naoCasaram.flatMap((x) => [
+      `   ${x.grupo}`,
+      `      posição pede: ${x.vagas.join(', ')}`,
+      `      disponível:   ${x.pessoas.join(', ')}`,
+    ]),
+    '   Confira a função no arquivo e no cadastro, e a CH de quem sobrou.',
+  ].join('\n'));
+}
+
 function escalaCasarVagasComPessoas(vagas, colabs, ano, mesNum, diasNoMes) {
   const minutos = (h) => escalaMinutosDeHora(h) ?? 9999;
   const horarioDe = (v) => `${v.entrada || '?'}–${v.saida || '?'}`;
@@ -8796,6 +9181,7 @@ function escalaCasarVagasComPessoas(vagas, colabs, ano, mesNum, diasNoMes) {
   const trocasDeFuncao = [];           // quem cobriu posição de outra função
   const atendido = new Map();          // horário → quantos conseguiram gente
   const pessoasSobrando = new Map();   // grupo → quantos ficaram sem posição
+  const naoCasaram = [];               // grupo → que função ficou de cada lado
 
   /* Emparelha duas listas já do mesmo grupo, pelo horário, e devolve o
      que não encontrou par de cada lado. */
@@ -8827,7 +9213,7 @@ function escalaCasarVagasComPessoas(vagas, colabs, ano, mesNum, diasNoMes) {
          vazia é a prova de que a regra está valendo. */
       const famV = escalaFamiliaDaFuncao(vaga.funcaoDim || '');
       const famP = escalaFamiliaDaFuncao(pes.funcao || '');
-      if (famV && famP && famV !== famP) {
+      if (famV && famP && !escalaCompatFuncoes(famV, famP)) {
         trocasDeFuncao.push({
           matricula: pes.matricula, nome: pes.nome, grupo: vaga.grupo,
           entrada: vaga.entrada, saida: vaga.saida,
@@ -8922,17 +9308,63 @@ function escalaCasarVagasComPessoas(vagas, colabs, ano, mesNum, diasNoMes) {
     pg.forEach((x) => {
       const k = chavePessoa(x);
       if (baldes.has(k)) { baldes.get(k).p.push(x); return; }
+      /* Mesma jornada e função compatível: é aqui que "SUPERVISOR OP."
+         do arquivo encontra o "SUPERVISOR DE OPERAÇÕES" do cadastro.
+         Havendo mais de um balde possível, ganha o de maior pontuação —
+         igualdade antes de abreviatura — e o desempate é pelo nome da
+         família, para que duas execuções com os mesmos dados deem
+         sempre o mesmo resultado. */
+      const jorn = `|${x.jornada || '?'}`;
+      let alvo = null, melhor = 0;
+      for (const chave of baldes.keys()) {
+        if (!chave.endsWith(jorn)) continue;
+        const fam = chave.slice(0, -jorn.length);
+        if (fam === '*') continue;
+        const pontos = escalaCompatFuncoes(fam, x.funcao || '');
+        if (pontos > melhor || (pontos === melhor && pontos && chave < alvo)) { melhor = pontos; alvo = chave; }
+      }
+      if (alvo) { baldes.get(alvo).p.push(x); return; }
       // Posição sem função declarada aceita qualquer função da mesma jornada.
-      const curinga = `*|${x.jornada || '?'}`;
+      const curinga = `*${jorn}`;
       if (baldes.has(curinga)) baldes.get(curinga).p.push(x);
     });
 
     let sobraramPessoas = pg.length;
+    const vagasOrfas = [], pessoasOrfas = [];
     for (const [, par] of baldes) {
       const r = emparelhar(par.v, par.p, true);
       sobraramPessoas -= (par.p.length - r.pessoasRestantes.length);
+      vagasOrfas.push(...r.vagasRestantes);
+      pessoasOrfas.push(...r.pessoasRestantes);
     }
+    /* Quem não entrou em balde nenhum também é órfão — e é justamente o
+       caso da função que não encontrou par. */
+    const emBaldes = new Set();
+    for (const [, par] of baldes) par.p.forEach((p) => emBaldes.add(p));
+    pg.forEach((p) => { if (!emBaldes.has(p)) pessoasOrfas.push(p); });
+
     if (sobraramPessoas > 0) pessoasSobrando.set(grupo, sobraramPessoas);
+
+    /* Posição vazia de um lado e gente parada do outro, no mesmo grupo:
+       alguma coisa nos dois lados não se reconheceu. Dizer QUAIS é o que
+       transforma "4 sem gente" em algo que dá para resolver — na BEL,
+       era o arquivo escrevendo SUPERVISOR OP. e o cadastro SUPERVISOR DE
+       OPERAÇÕES. */
+    if (vagasOrfas.length && pessoasOrfas.length) {
+      const resume = (lista, campo) => {
+        const m = new Map();
+        lista.forEach((x) => {
+          const k = `${x[campo] || '(sem função)'} · ${x.jornada || '?'}h/dia`;
+          m.set(k, (m.get(k) || 0) + 1);
+        });
+        return [...m.entries()].sort((a, b) => b[1] - a[1]).map(([k, n]) => `${n}× ${k}`);
+      };
+      naoCasaram.push({
+        grupo,
+        vagas: resume(vagasOrfas, 'funcaoDim'),
+        pessoas: resume(pessoasOrfas, 'funcao'),
+      });
+    }
   }
 
   /* Relatório por horário: o que a malha pediu, o que conseguiu gente e o
@@ -8949,7 +9381,7 @@ function escalaCasarVagasComPessoas(vagas, colabs, ano, mesNum, diasNoMes) {
   const vagasSobrando = new Map();
   porHorario.filter((h) => h.falta > 0).forEach((h) => vagasSobrando.set(h.horario, h.falta));
 
-  return { atribuicoes, vagasSobrando, pessoasSobrando, porHorario, enxertos, trocasDeFuncao };
+  return { atribuicoes, vagasSobrando, pessoasSobrando, porHorario, enxertos, trocasDeFuncao, naoCasaram };
 }
 
 // O botão "Comparar" só faz sentido quando existem os DOIS cenários com

@@ -1982,6 +1982,201 @@ function paginaDeTeste() {
       ok(cap.gente.join(',') === '1001,1005', 'e sobram só as pessoas de folga naquele dia');
     }
 
+    sec('8z8. Gerar folgas no painel: 5x2 pelo mesmo motor do Excel');
+    {
+      /* O relato: "ao importar para o excel vem 5x2, mas no painel
+         acredito que está 6x1". Estava certo, e não era bug de cálculo
+         — eram dois cálculos. O painel tinha gerador próprio, de 6x1,
+         e o Excel saía pelo motor do Gerenciador, em 5x2. Mesma base,
+         mesmo mês, duas escalas diferentes.
+
+         Agora o 5x2 do painel É o motor. Este teste cobra as três
+         regras que você listou, lendo o que foi GRAVADO — não o que o
+         motor disse que fez. */
+      const r = await page.evaluate(async () => {
+        window._escalaBase = 'BEL'; window._escalaMes = '2027-01';
+        window._escalaCenario = 'dimensionada';
+        window._escalaTravada = false;
+        window._escalaFeriados = new Map();
+        window.eoFeriasAll = [];
+        window.escalaGradeAtualiza = () => {};
+        try { localStorage.setItem('gde_escala_regime_BEL_2027-01_dimensionada', '5x2'); } catch (_) {}
+
+        /* Quatro supervisores de 7h/dia, mesmo horário — e duas
+           posições do dimensionamento ainda sem ninguém. */
+        window._escalaColabs = [
+          { matricula: '160590', nome: 'ALAN', entrada_manual: '00:00', saida_manual: '07:00' },
+          { matricula: '160980', nome: 'LAERCIO', entrada_manual: '00:00', saida_manual: '07:00' },
+          { matricula: '160224', nome: 'MAURO', entrada_manual: '00:00', saida_manual: '07:00' },
+          { matricula: '160580', nome: 'FABIO', entrada_manual: '00:00', saida_manual: '07:00' },
+        ];
+        window._escalaDias = new Map();
+        window.eoColabs = new Map(window._escalaColabs.map((c) => [c.matricula,
+          { nome: c.nome, funcao: 'SUPERVISOR DE OPERAÇÕES', ch: 210, station: 'BEL' }]));
+        window.escalaFuncaoGrupoDoColab = () => ({ label: 'Supervisores' });
+        window.escalaMalhaDoDimensionamento = () => new Map([['Supervisores', new Map([
+          ['k', { entrada: '00:00', saida: '07:00', jornada: 7, pedido: 6, funcao: 'SUPERVISOR OP.', funcoes: new Set(['SUPERVISOR OP.']) }],
+        ])]]);
+
+        const gravadas = [];
+        const apagados = [];
+        window.db = { from(t) {
+          const api = {
+            select: () => api, eq(col, v) { apagados.push(`${col}=${v}`); return api; },
+            upsert(linhas) { gravadas.push(...linhas); return Promise.resolve({ error: null }); },
+            delete: () => api, range: () => Promise.resolve({ data: [], error: null }),
+            then: (f) => Promise.resolve({ data: [], error: null }).then(f),
+          };
+          return api;
+        } };
+        const msgs = []; const origMsg = window.escalaMsg;
+        window.escalaMsg = (t) => msgs.push(String(t));
+        try { await escalaGerarFolgasAuto(); } finally { window.escalaMsg = origMsg; }
+        return { gravadas, msg: msgs[msgs.length - 1] || '' };
+      });
+
+      const porPessoa = new Map();
+      for (const g of r.gravadas) {
+        if (!porPessoa.has(g.matricula)) porPessoa.set(g.matricula, []);
+        porPessoa.get(g.matricula).push(g.dia);
+      }
+      const pessoas = [...porPessoa].filter(([m]) => !/^#V/.test(m));
+      const vagas = [...porPessoa].filter(([m]) => /^#V/.test(m));
+
+      ok(pessoas.length === 4, `os quatro supervisores recebem folga (veio ${pessoas.length})`);
+
+      /* Regra 1: duas folgas em cada semana de segunda a domingo. As
+         semanas das pontas ficam de fora da cobrança — metade delas
+         pertence ao mês vizinho, e é assim que o motor trata. */
+      const semanaDe = (dia) => {
+        const d = new Date(2027, 0, dia);
+        const seg = new Date(d); seg.setDate(d.getDate() - ((d.getDay() + 6) % 7));
+        return `${seg.getMonth() + 1}-${seg.getDate()}`;
+      };
+      const inteiras = new Set();
+      for (let d = 1; d <= 31; d++) {
+        const s = semanaDe(d);
+        const dias = [];
+        for (let k = 1; k <= 31; k++) if (semanaDe(k) === s) dias.push(k);
+        if (dias.length === 7) inteiras.add(s);
+      }
+      let foraDaCota = 0;
+      for (const [, dias] of pessoas) {
+        const conta = new Map();
+        dias.forEach((d) => conta.set(semanaDe(d), (conta.get(semanaDe(d)) || 0) + 1));
+        for (const s of inteiras) if ((conta.get(s) || 0) !== 2) foraDaCota++;
+      }
+      ok(foraDaCota === 0, 'toda semana fechada de segunda a domingo tem exatamente 2 folgas' + ` (veio ${foraDaCota})`);
+
+      /* Regra 2: um domingo para cada um, nunca dois. */
+      let semDomingo = 0, doisDomingos = 0;
+      for (const [, dias] of pessoas) {
+        const dom = dias.filter((d) => new Date(2027, 0, d).getDay() === 0).length;
+        if (dom === 0) semDomingo++;
+        if (dom > 1) doisDomingos++;
+      }
+      ok(doisDomingos === 0, 'ninguém folga dois domingos' + ` (veio ${doisDomingos})`);
+      ok(semDomingo === 0, 'e ninguém fica sem o domingo do mês' + ` (veio ${semDomingo})`);
+
+      /* Regra 3, a que motivou o relato: 5x2 dá bem mais folga que o
+         6x1. Num janeiro de 31 dias, 6x1 daria 5 ou 6. */
+      const porCabeca = pessoas.map(([, d]) => d.length);
+      ok(Math.min(...porCabeca) >= 8,
+        `cada um recebe 8 ou mais folgas, não as 5 do 6x1 (menor: ${Math.min(...porCabeca)})`);
+
+      /* E as posições ainda sem colaborador também folgam — é o que
+         permite saber quantos estarão no posto antes de alocar. */
+      ok(vagas.length === 2, 'as duas posições sem gente também recebem folga' + ` (veio ${vagas.length})`);
+      ok(vagas.every(([, d]) => d.length >= 8), 'com a mesma cota de quem está alocado');
+      ok(r.gravadas.filter((g) => /^#V/.test(g.matricula)).every((g) => g.origem === 'auto-vaga'),
+        'marcadas como projeção, para poderem ser apagadas sozinhas depois');
+      ok(/5x2/.test(r.msg) && /sem colaborador/.test(r.msg),
+        'e a tela conta as duas coisas: o regime e as posições vazias');
+    }
+
+    sec('8z9. Férias e marcação manual não são sobrescritas');
+    {
+      /* A geração escreve em volta do que já existe. Se escrevesse por
+         cima, a primeira geração de um mês com férias lançadas apagaria
+         as férias — e ninguém olha dia a dia depois de gerar. */
+      const r = await page.evaluate(async () => {
+        window._escalaDias = new Map([
+          ['160590|5', { status: 'L' }], ['160590|6', { status: 'L' }],
+          ['160980|7', { status: 'K' }],
+        ]);
+        const gravadas = [];
+        window.db = { from() {
+          const api = { select: () => api, eq: () => api, delete: () => api,
+            upsert(l) { gravadas.push(...l); return Promise.resolve({ error: null }); },
+            range: () => Promise.resolve({ data: [], error: null }),
+            then: (f) => Promise.resolve({ data: [], error: null }).then(f) };
+          return api;
+        } };
+        const origMsg = window.escalaMsg; window.escalaMsg = () => {};
+        try { await escalaGerarFolgasAuto(); } finally { window.escalaMsg = origMsg; }
+        return gravadas.filter((g) => !/^#V/.test(g.matricula))
+          .map((g) => `${g.matricula}|${g.dia}`);
+      });
+      ok(!r.includes('160590|5') && !r.includes('160590|6'),
+        'não grava folga em cima de dia de férias');
+      ok(!r.includes('160980|7'), 'nem em cima de curso lançado à mão');
+      ok(r.length > 0, 'e o resto do mês é distribuído normalmente');
+    }
+
+    sec('8z10. A folga da posição vazia aparece na linha e entra na conta');
+    {
+      /* Gerar folga para posição sem gente só serve se ela for VISTA.
+         O número que interessa é "quantos estarão no posto no dia 12?",
+         e ele só fecha se a posição contar como gente nos dias em que
+         não folga — e deixar de contar nos dias em que folga. */
+      const r = await page.evaluate(() => {
+        window._escalaBase = 'BEL'; window._escalaMes = '2027-01';
+        window._escalaCenario = 'dimensionada';
+        window._escalaFeriados = new Map(); window.eoFeriasAll = [];
+        window._escalaColabs = [
+          { matricula: '160590', nome: 'ALAN', entrada_manual: '00:00', saida_manual: '07:00' },
+        ];
+        window.eoColabs = new Map([['160590',
+          { nome: 'ALAN', funcao: 'SUPERVISOR DE OPERAÇÕES', ch: 210, station: 'BEL' }]]);
+        window.escalaFuncaoGrupoDoColab = () => ({ label: 'Supervisores' });
+        window.escalaMalhaDoDimensionamento = () => new Map([['Supervisores', new Map([
+          ['a', { entrada: '00:00', saida: '07:00', jornada: 7, pedido: 3, extra: 0,
+                  funcao: 'SUPERVISOR OP.', funcoes: new Set(['SUPERVISOR OP.']) }],
+        ])]]);
+        escalaLimparFiltroDia(true);
+        /* Sem divisão por turno: aqui o que está sob teste é a conta do
+           grupo, e dois sub-blocos dariam duas faixas. */
+        window._escalaAgruparPorTurno = false;
+        window._escalaBlocosRecolhidos = false;
+        window._escalaAgrupamento = 'funcao';
+        window._escalaGruposVisiveis = null;
+
+        const vagas = escalaVagasDaEscala(2027, 1, 31);
+        /* A primeira posição vazia folga no dia 2; a segunda, não. */
+        window._escalaDias = new Map([
+          [`${vagas[0].chave}|2`, { status: 'F', origem: 'auto-vaga' }],
+        ]);
+        const html = escalaGradeEnxutaHTML(2027, 1, 31);
+        const cobertura = (html.match(/escala-cob-cel[^>]*>(\d+)</g) || [])
+          .map((x) => Number(x.match(/>(\d+)</)[1]));
+        return {
+          chaves: vagas.map((v) => v.chave),
+          projetadas: (html.match(/escala-cel-projetada/g) || []).length,
+          dia1: cobertura[0], dia2: cobertura[1],
+          total: (html.match(/escala-enx-cobertura[\s\S]*?class="n ch"[^>]*>(\d+)</) || [])[1],
+        };
+      });
+
+      ok(r.chaves.length === 2 && r.chaves[0] !== r.chaves[1],
+        'cada posição vazia tem chave própria, para a folga dela ter onde ficar');
+      ok(/^#V/.test(r.chaves[0]),
+        'e a chave não colide com matrícula de ninguém');
+      ok(r.projetadas === 1, `a folga da posição aparece na linha dela (veio ${r.projetadas})`);
+      ok(r.total === '3', `a faixa conta pessoa e posição: 1 + 2 = 3 (veio ${r.total})`);
+      ok(r.dia1 === 3, `no dia 1 estão os três no posto (veio ${r.dia1})`);
+      ok(r.dia2 === 2, `no dia 2, com a posição de folga, caem para dois (veio ${r.dia2})`);
+    }
+
     sec('9. Nenhum erro de script');
     ok(erros.length === 0, 'a página carregou sem exceção' + (erros.length ? ': ' + erros.join(' | ') : ''));
   } finally {

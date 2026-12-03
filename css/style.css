@@ -4122,6 +4122,12 @@ body.escala-modo-grade .escala-fill { margin-top: 0; }
    igual deixa a pessoa em dúvida se o clique fez algo. */
 .escala-ferr-aplicar-ativo { box-shadow: 0 0 0 3px color-mix(in srgb, var(--blue, #00a0d2) 28%, transparent); }
 
+/* Folga de posição ainda sem colaborador: é projeção, não lançamento.
+   Mesmo lugar e mesmo tamanho da folga de gente, meio-tom de opacidade
+   e itálico — dá para somar de relance e dá para ver que não é de
+   ninguém. */
+.escala-cel-projetada { opacity: .5; font-style: italic; }
+
 /* ── Filtrar por dia: o seletor e os dois botões ──────────────────────
    Os botões ficam colados abaixo do seletor e dividem a largura dele:
    são a continuação da mesma pergunta ("que dia?" / "quem?"), e
