@@ -97,7 +97,13 @@ const sec = (t) => console.log('\n\x1b[36m── ' + t + '\x1b[0m');
       eq(r.abas.length, 1, 'uma aba de escala (a de instruções não é escala e é ignorada)');
       eq(r.abas[0].nome, 'ESCALA', 'com o nome esperado');
       eq(r.abas[0].dias, 31, 'todas as colunas de dia foram encontradas');
-      eq(r.abas[0].rabicho, 7, 'e os 7 dias do mês anterior, que são o histórico de sequência');
+      /* Já foram sete colunas com o fim do mês anterior. Serviam para o
+         painel saber quem vinha emendando dias de trabalho na virada,
+         mas faziam a escala de janeiro abrir em 25/12 — e uma escala de
+         janeiro que não começa no dia 1º é lida como errada por quem a
+         abre, com razão. Saíram; o histórico, quando existe, vem do
+         banco na hora de gerar. */
+      eq(r.abas[0].rabicho, 0, 'e nenhuma coluna de outro mês: o arquivo é só o mês da escala');
       eq(r.pessoasLidas, 3, 'as três linhas de exemplo foram lidas como pessoas');
       eq(r.codigosDesconhecidos.length, 0, 'sem códigos estranhos na grade');
     }

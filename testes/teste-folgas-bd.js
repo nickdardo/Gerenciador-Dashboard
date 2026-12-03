@@ -115,7 +115,7 @@ wb.save(${JSON.stringify(entrada)})
        sem ninguém o motor recusa o arquivo inteiro, e aí não dá para
        perguntar o que ele achou da BD. */
     const buf = preencherERecalcular(wb, [
-      ['ESCALA', 'A5', '1001'], ['ESCALA', 'D5', 'datetime.time(6, 0)'],
+      ['ESCALA', 'A6', '1001'], ['ESCALA', 'D6', 'datetime.time(6, 0)'],
     ], 'comBD');
     const { model } = await lerCom(buf, 'o modelo com a BD preenchida');
 
@@ -134,20 +134,20 @@ wb.save(${JSON.stringify(entrada)})
     const wb = FM.construir('grupos', { ano: 2026, mes0: 11, base: 'GRU', efetivo: EFETIVO });
     const AP = FM.colLetra(FM.COL_CH), ENT = 'AR';
     const buf = preencherERecalcular(wb, [
-      ['ESCALA', 'A5', '1001'], ['ESCALA', 'D5', 'datetime.time(6, 0)'],
-      ['ESCALA', 'A6', '1002'], ['ESCALA', 'D6', 'datetime.time(22, 0)'],
+      ['ESCALA', 'A6', '1001'], ['ESCALA', 'D6', 'datetime.time(6, 0)'],
+      ['ESCALA', 'A7', '1002'], ['ESCALA', 'D7', 'datetime.time(22, 0)'],
     ], 'preenchido');
     const r = await lerCom(buf, 'o modelo com duas matrículas digitadas'); model2 = r.model; lido2 = r.lido;
 
-    eq(cel(lido2, 'ESCALA', 'B5'), 'ANA PAULA SOUZA', 'o nome veio da BD pela matrícula');
-    eq(cel(lido2, 'ESCALA', 'F5'), 180, 'a carga horária também, e como número');
-    eq(cel(lido2, 'ESCALA', 'C5'), 'AUX RAMPA I', 'e a função, ao lado do nome');
+    eq(cel(lido2, 'ESCALA', 'B6'), 'ANA PAULA SOUZA', 'o nome veio da BD pela matrícula');
+    eq(cel(lido2, 'ESCALA', 'F6'), 180, 'a carga horária também, e como número');
+    eq(cel(lido2, 'ESCALA', 'C6'), 'AUX RAMPA I', 'e a função, ao lado do nome');
 
     const emps = (model2.sheets[0] ? model2.sheets[0].blocks[0].groups : []).flatMap((g) => g.emps);
     eq(emps.length, 2, 'o motor leu as duas linhas como pessoas');
     eq(emps[0] && emps[0].name, 'ANA PAULA SOUZA', 'com o nome que a fórmula produziu');
     eq(emps[0] && emps[0].ch, 180, 'e a CH que define a meta de folgas do mês');
-    ok(!cel(lido2, 'ESCALA', 'AU5'), 'linha sem problema não escreve nada em CONFERIR');
+    ok(!cel(lido2, 'ESCALA', 'AN6'), 'linha sem problema não escreve nada em CONFERIR');
   }
 
   sec('2b. A saída sai da jornada da carga horária');
@@ -173,22 +173,22 @@ wb.save(${JSON.stringify(entrada)})
        linha sem nome só parte o grupo se houver grupo aberto. Então o
        arranjo imita o que acontece de verdade numa lista digitada. */
     const buf = preencherERecalcular(wb, [
-      ['ESCALA', 'A5', '1001'], ['ESCALA', 'D5', 'datetime.time(6, 0)'],
-      ['ESCALA', 'A6', "'0001003'"],                         // matrícula colada como texto
-      ['ESCALA', 'A7', '1002'], ['ESCALA', 'D7', 'datetime.time(8, 0)'],
-      ['ESCALA', 'A8', '9999'],                              // não existe na BD
-      ['ESCALA', 'A9', '1003'], ['ESCALA', 'D9', "'14:00'"], // entrada como texto
+      ['ESCALA', 'A6', '1001'], ['ESCALA', 'D6', 'datetime.time(6, 0)'],
+      ['ESCALA', 'A7', "'0001003'"],                         // matrícula colada como texto
+      ['ESCALA', 'A8', '1002'], ['ESCALA', 'D8', 'datetime.time(8, 0)'],
+      ['ESCALA', 'A9', '9999'],                              // não existe na BD
+      ['ESCALA', 'A10', '1003'], ['ESCALA', 'D10', "'14:00'"], // entrada como texto
     ], 'ruins');
     const r = await lerCom(buf, 'o modelo com as linhas problemáticas'); model3 = r.model;
     const L = r.lido;
 
     /* Primeiro o alarme NA PLANILHA, que é a defesa que age antes do
        upload: a pessoa lê e corrige sem precisar subir nada. */
-    ok(/TEXTO/.test(String(cel(L, 'ESCALA', 'AU6') || '')),
+    ok(/TEXTO/.test(String(cel(L, 'ESCALA', 'AN7') || '')),
       'CONFERIR acusa a matrícula em texto na própria planilha');
-    ok(/não está na aba BD/.test(String(cel(L, 'ESCALA', 'AU8') || '')),
+    ok(/não está na aba BD/.test(String(cel(L, 'ESCALA', 'AN9') || '')),
       'e a matrícula que não existe na BD');
-    ok(/Entrada digitada como TEXTO/.test(String(cel(L, 'ESCALA', 'AU9') || '')),
+    ok(/Entrada digitada como TEXTO/.test(String(cel(L, 'ESCALA', 'AN10') || '')),
       'e a entrada que virou texto');
 
     /* Depois o relato NO PAINEL, para quem subiu assim mesmo. */
@@ -197,7 +197,7 @@ wb.save(${JSON.stringify(entrada)})
     ok(tipos.includes('sem-nome'), 'relata a matrícula que não achou nome');
     ok(tipos.includes('entrada-texto'), 'e relata a entrada que ele não conseguiu ler como hora');
     const linhas = (model3.estrutura || []).map((e) => e.linha);
-    ok(linhas.includes(6) && linhas.includes(8) && linhas.includes(9),
+    ok(linhas.includes(7) && linhas.includes(9) && linhas.includes(10),
       'dizendo em que linha cada uma está — sem isso não dá para corrigir');
   }
 
@@ -245,7 +245,7 @@ wb.save(${JSON.stringify(entrada)})
     let comFormula = 0;
     for (let r = 5; r < 200; r++) if (ws['B' + r] && ws['B' + r].f) comFormula++;
     ok(comFormula >= 60, `as linhas saem com a fórmula já esticada (${comFormula})`);
-    ok(ws.B5 && ws.B5.v === '', 'e com o resultado em cache vazio, para o arquivo nascer coerente');
+    ok(ws.B6 && ws.B6.v === '', 'e com o resultado em cache vazio, para o arquivo nascer coerente');
   }
 
   // ═══════════════════════════════════════════════════════════════════
@@ -304,9 +304,9 @@ wb.save(${JSON.stringify(entrada)})
 
     /* Pessoa na posição errada: o arquivo fica válido e a escala fica
        errada. É o tipo de engano que só aparece no dia da operação. */
-    ok(/Função de cadastro/.test(String(cel(lido, 'RAMPA', 'AU7') || '')),
+    ok(/Função de cadastro/.test(String(cel(lido, 'RAMPA', 'AN7') || '')),
       'CONFERIR acusa quem foi posto numa posição de outra função');
-    ok(!cel(lido, 'RAMPA', 'AU6'), 'e fica calado quando a função bate');
+    ok(!cel(lido, 'RAMPA', 'AN6'), 'e fica calado quando a função bate');
 
     eq(cel(lido, 'RAMPA', 'A8'), 1003, 'posição que já tinha gente sai com a matrícula preenchida');
     eq(cel(lido, 'RAMPA', 'B8'), 'CARLA MENDES', 'e o nome dela aparece pela mesma fórmula');
@@ -352,11 +352,11 @@ wb.save(${JSON.stringify(entrada)})
     eq(prim.getUTCMonth(), 11, 'do mês da escala (dezembro, no caso deste teste)');
     const ultimo = dataDe(serial(FM.colLetra(6 + 31) + '4'));
     eq(ultimo.getUTCDate(), 31, 'a última do mês é o dia 31');
-    /* E o histórico vem logo depois, ainda legível como data. */
-    const hist = dataDe(serial(FM.colLetra(6 + 31 + 1) + '4'));
-    eq(hist.getUTCMonth(), 10, 'e só então começam os dias do mês anterior');
-    ok(/ÚLTIMOS DIAS DE NOVEMBRO/.test(String((ws[FM.colLetra(6 + 31 + 1) + '2'] || {}).v || '')),
-      'com uma tarja em cima dizendo de que mês são');
+    /* E para. Nenhuma data de outro mês depois do dia 31 — foi por
+       isso que a escala de janeiro parecia errada ao abrir. */
+    const depois = ws[FM.colLetra(6 + 31 + 1) + '4'];
+    ok(!depois || typeof depois.v !== 'number',
+      'e não há mais nenhuma data depois do último dia do mês');
 
     /* O painel congelado não é enfeite: sem ele, rolar até o dia 20
        esconde a matrícula e quem preenche passa a contar linhas. O
@@ -396,6 +396,98 @@ with zipfile.ZipFile(${JSON.stringify(arq)}) as z:
     } catch (_) { abriu = false; }
     ok(abriu && fs.existsSync(path.join(conv, 'congelado.xlsx')),
       'e continua sendo um .xlsx que abre, depois de reescrito');
+  }
+
+  // ═══════════════════════════════════════════════════════════════════
+  sec('9. Matrícula: número e texto, os dois achando a pessoa');
+  {
+    /* O defeito que deixava a planilha sem saída.
+
+       O cadastro devolve a matrícula como TEXTO, e era assim que ela ia
+       para a aba BD. Quem digitava 254973 na escala — número, como se
+       digita — não achava ninguém: o PROCV exato não casa número com
+       texto. Quem digitava como texto achava o nome e quebrava a
+       leitura no painel, que exige número na coluna A para reconhecer
+       uma pessoa. Não existia forma certa de digitar, e a coluna
+       CONFERIR não ajudava: o COUNTIF que ela usa é tolerante a tipo,
+       então ela dizia que estava tudo bem enquanto o nome não vinha.
+
+       Agora a BD grava número quando a matrícula é só dígitos, e a
+       fórmula tenta a forma trocada se a primeira falhar. */
+    const texto = [
+      { mat: '254973', nome: 'EDERSON DA SILVA SANTOS', funcao: 'AUX RAMPA I', ch: 90, base: 'GRU' },
+      { mat: '254968', nome: 'WELLINGTON BUSCARATTI', funcao: 'OPERADOR I', ch: 180, base: 'GRU' },
+    ];
+    const wb = FM.construir('enxuto', { ano: 2026, mes0: 11, base: 'GRU', efetivo: texto });
+    eq(typeof wb.Sheets.BD.B2.v, 'number', 'a BD grava a matrícula como número, não como texto');
+
+    const buf = preencherERecalcular(wb, [
+      ['ESCALA', 'A6', '254973'], ['ESCALA', 'D6', 'datetime.time(6, 0)'],   // número: o jeito certo
+      ['ESCALA', 'A7', "'254968'"], ['ESCALA', 'D7', 'datetime.time(6, 0)'], // texto, como vem de um colar
+    ], 'matricula');
+    const { lido } = await lerCom(buf, 'o modelo com matrículas digitadas');
+    eq(cel(lido, 'ESCALA', 'B6'), 'EDERSON DA SILVA SANTOS',
+      'digitada como NÚMERO, a matrícula traz a pessoa — era isto que não funcionava');
+    eq(cel(lido, 'ESCALA', 'F6'), 90, 'com a carga horária junto');
+    eq(cel(lido, 'ESCALA', 'B7'), 'WELLINGTON BUSCARATTI',
+      'digitada como texto, também traz: a fórmula tenta a forma trocada');
+    ok(/TEXTO/.test(String(cel(lido, 'ESCALA', 'AN7') || '')),
+      'mas avisa, porque em texto o painel lê a linha como título de grupo');
+    ok(!cel(lido, 'ESCALA', 'AN6'), 'e fica calada quando está certo');
+  }
+
+  // ═══════════════════════════════════════════════════════════════════
+  sec('10. O resumo por dia: posições, folgas e quem fica no posto');
+  {
+    /* A pergunta que a planilha passou a responder: quantos vão estar
+       no posto em cada dia. Sem isso, a escala só dizia quem folga, e
+       era preciso contar linha por linha para saber o que sobrava. */
+    const pos = (f, e, s, q) => Array.from({ length: q },
+      () => ({ posicao: true, mat: null, funcao: f, entrada: e, saida: s, chPlanejada: 180 }));
+    const wb = FM.construirLivre({ ano: 2026, mes0: 11, base: 'GRU', efetivo: EFETIVO, abas: [
+      { nome: 'Rampa', titulo: 'Rampa', linhasFormula: 3, grupos: [
+        { nome: 'AUX RAMPA I — 06:00 ÀS 12:00', pessoas: pos('AUX RAMPA I', '06:00', '12:00', 4) },
+        { nome: 'AUX RAMPA I — 14:00 ÀS 20:00', pessoas: pos('AUX RAMPA I', '14:00', '20:00', 3) },
+      ] },
+    ] });
+    /* Dia 1: duas folgas e umas férias no primeiro grupo, uma folga
+       adicional no segundo. Dia 2: ninguém fora. */
+    const buf = preencherERecalcular(wb, [
+      ['Rampa', 'G6', "'F'"], ['Rampa', 'G7', "'F'"], ['Rampa', 'G8', "'L'"],
+      ['Rampa', 'G15', "'FA'"],
+      /* Uma matrícula de verdade, para o arquivo ser uma escala legível
+         — sem nenhuma pessoa o motor recusa o arquivo inteiro e não dá
+         para perguntar o que ele achou das linhas de resumo. */
+      ['Rampa', 'A9', '1001'],
+      /* E alguém nas linhas de sobra, DEPOIS do resumo da aba: é a
+         única posição do arquivo em que um rótulo de resumo seria o
+         último título visto pelo motor. */
+      ['Rampa', 'A26', '1002'], ['Rampa', 'D26', 'datetime.time(6, 0)'],
+    ], 'resumo');
+    const { lido, model } = await lerCom(buf, 'o arquivo com resumo');
+
+    const v = (ref) => cel(lido, 'Rampa', ref);
+    eq(v('A10'), 'TOTAL DE POSIÇÕES', 'o resumo fecha o bloco do grupo');
+    eq(v('G10'), 4, 'as quatro posições do grupo');
+    eq(v('G11'), 2, 'duas folgas no dia 1º');
+    eq(v('G12'), 1, 'e um só no posto — férias também tiram do posto');
+    eq(v('H12'), 4, 'num dia sem ninguém fora, os quatro trabalham');
+    eq(v('G19'), 1, 'a folga adicional do outro grupo conta como folga');
+    eq(v('G20'), 2, 'sobrando dois no posto');
+    eq(v('A22'), 'TOTAL DE POSIÇÕES · ABA INTEIRA', 'e a aba fecha com o total dela');
+    eq(v('G22'), 7, 'somando as posições dos dois grupos');
+    eq(v('G24'), 3, 'e quem fica no posto na aba inteira');
+
+    /* A armadilha deste resumo: o motor lê qualquer texto na coluna A
+       como título de grupo. Sem o prefixo TOTAL, estas três linhas
+       viravam três grupos fantasmas e engoliam as pessoas abaixo. */
+    const nomes = (model.sheets[0] ? model.sheets[0].blocks[0].groups : []).map((g) => g.name);
+    /* A asserção é pela lista INTEIRA, não pela ausência de "TOTAL":
+       procurar o que não deve estar lá passa de graça quando o rótulo
+       muda de nome. O que tranca o comportamento é dizer quais grupos
+       existem — e são os dois do dimensionamento, nenhum a mais. */
+    eq(nomes.join(' | '), 'AUX RAMPA I — 06:00 ÀS 12:00 | SEM GRUPO — LINHAS PARA ACRESCENTAR GENTE',
+      'e nenhuma linha de resumo virou grupo na leitura do painel');
   }
 
   limpar();

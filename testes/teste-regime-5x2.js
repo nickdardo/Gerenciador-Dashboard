@@ -98,7 +98,14 @@ sec('1b. As semanas de segunda a domingo que o mês atravessa');
 {
   const sheet = { chTable: CH_TABLE };
   const st = cfg('5x2');
-  const semPrev = { ch: 180, prev: ['', '', '', '', '', '', ''] };
+  /* Rabicho com os dias TRABALHADOS do mês anterior.
+
+     Era um vetor de vazios, e vazio deixou de significar "trabalhou":
+     passou a significar "não sei". A diferença importa justamente aqui,
+     onde se mede quanto a semana da virada ainda deve — por isso estes
+     casos declaram o que aconteceu, em vez de deixar em branco. O caso
+     de não saber tem seção própria, mais abaixo. */
+  const semPrev = { ch: 180, prev: ['T', 'T', 'T', 'T', 'T', 'T', 'T'] };
 
   // Novembro/2026 começa num DOMINGO: a semana do dia 1º começou em 26/10.
   const nov = E.requirement(semPrev, sheet, 30, st, mkMonth(2026, 10).dow);
@@ -138,14 +145,14 @@ sec('2. Quantas folgas cada regime pede');
   }
   // 5x2: a cota é a mesma para todo mundo, venha ou não a CH na tabela.
   const novDow = mkMonth(2026, 10).dow;
-  const vazio = ['', '', '', '', '', '', ''];
+  const trabalhou = ['T', 'T', 'T', 'T', 'T', 'T', 'T'];
   for (const ch of [210, 180, 120, 90, null, 999]) {
-    eq(E.requirement({ ch, prev: vazio }, sheet, 30, cfg('5x2'), novDow).required, 9,
+    eq(E.requirement({ ch, prev: trabalhou }, sheet, 30, cfg('5x2'), novDow).required, 9,
       `5x2, CH ${ch === null ? 'ausente' : ch}: a CH não muda a cota`);
   }
   // O teto de horas segue reportado: a tela usa para mostrar o saldo.
-  eq(E.requirement({ ch: 180, prev: vazio }, sheet, 30, cfg('5x2'), novDow).maxH, 150, 'o teto de horas continua disponível para a tela');
-  eq(E.requirement({ ch: 180, prev: vazio }, sheet, 30, cfg('5x2'), novDow).jorn, 6, 'e a jornada também');
+  eq(E.requirement({ ch: 180, prev: trabalhou }, sheet, 30, cfg("5x2"), novDow).maxH, 150, 'o teto de horas continua disponível para a tela');
+  eq(E.requirement({ ch: 180, prev: trabalhou }, sheet, 30, cfg("5x2"), novDow).jorn, 6, 'e a jornada também');
 }
 
 sec('3. Duas folgas em CADA semana — não oito no mês');
@@ -377,7 +384,23 @@ sec('10. A semana da virada mira as duas folgas e aceita uma');
      acomodá-las sem aperto. */
   const nov = req(2026, 10);
   eq(nov.alvos[nov.alvos.length - 1], 0, 'novembro/2026: o toco de um dia não pede folga nenhuma');
-  eq(nov.required, nov.requiredMin, 'e não há dívida para o mês seguinte');
+  eq(nov.alvos[nov.alvos.length - 1], nov.minimos[nov.minimos.length - 1],
+    'e o toco não deixa dívida para o mês seguinte — não pede nada e não cobra nada');
+
+  /* A outra ponta do mesmo mês, agora SEM histórico. Novembro/2026
+     começa num domingo: a semana da virada tem um dia aqui e seis em
+     outubro. Com o rabicho declarado, essa semana cobra o que outubro
+     não deu. Sem rabicho nenhum, não há o que descontar — e assumir
+     que outubro não deu folga nenhuma obriga a folga no dia 1º, que
+     tira todo mundo do posto no primeiro dia do mês. */
+  const dowNov = mkMonth(2026, 10).dow;
+  const sh = { chTable: CH_TABLE };
+  const comHist = E.requirement({ ch: 180, prev: ['T', 'T', 'T', 'T', 'T', 'T', 'T'] }, sh, 30, cfg('5x2'), dowNov);
+  const semHist = E.requirement({ ch: 180, prev: [] }, sh, 30, cfg('5x2'), dowNov);
+  eq(comHist.alvos[0], 1, 'com o rabicho declarado sem folga, a virada cobra o que outubro não deu');
+  ok(semHist.alvos[0] < comHist.alvos[0],
+    `sem histórico ela pede a parte proporcional (${semHist.alvos[0]}), não a cota de outubro`);
+  eq(semHist.alvos[0], semHist.minimos[0], 'e cobra exatamente o que pede: não é faixa livre, é outro alvo');
 
   // Fevereiro/2027 cai certinho em semanas fechadas: nada é negociável.
   const fev = req(2027, 1);
@@ -471,3 +494,70 @@ if (!fail) console.log('\x1b[32m✓ ' + pass + ' verificações passaram\x1b[0m'
 else { console.log('\x1b[31m✗ ' + fail + ' falha(s) de ' + (pass + fail) + '\x1b[0m'); falhas.forEach((f, i) => console.log('  ' + (i + 1) + '. ' + f)); }
 console.log('─'.repeat(58));
 process.exit(fail ? 1 : 0);
+
+/* ===================================================================== */
+
+sec('14. A virada sem histórico não pode esvaziar o início do mês');
+{
+  /* Janeiro de 2027 começa numa SEXTA: a primeira semana tem três dias
+     dentro do mês (1, 2 e 3) e quatro em dezembro.
+
+     Enquanto a planilha trazia as sete colunas do mês anterior, um
+     rabicho vazio era lido ao pé da letra: "não houve folga lá, então
+     as duas da semana têm de caber aqui". Com três dias disponíveis,
+     isso obriga quase todo mundo a folgar dois deles.
+
+     As colunas saíram da planilha, e aí o rabicho passou a ser SEMPRE
+     vazio — o que transformou um caso de borda no caso normal. Medido
+     num grupo de 8 posições: 8 folgas no dia 1º, ninguém no posto.
+
+     Zero folgas no rabicho não é saber que não houve folga: é não
+     saber. A semana da virada passou a ser tratada como a semana
+     aberta do fim do mês — alvo proporcional, com faixa livre — e o
+     solver escolhe pela cobertura. */
+  const D = diasDoMes(2027, 0);
+  const emps = Array.from({ length: 8 }, () => mkEmp(D, { ch: 180, prev: [] }));
+  const m = mkModel(2027, 0, emps);
+  const st = cfg('5x2');
+  E.generate(m, st, { passes: 4 });
+
+  const noPosto = (d) => todos(m).filter((e) => {
+    const k = E.kind(E.eff(e, d), st);
+    return k !== 'offC' && k !== 'offX';
+  }).length;
+
+  const dia1 = noPosto(0), dia2 = noPosto(1), dia3 = noPosto(2);
+  ok(dia1 >= 4, `no dia 1º sobra gente no posto (${dia1} de 8)`);
+  ok(dia2 >= 4, `no dia 2 também (${dia2} de 8)`);
+  ok(dia3 >= 4, `e no dia 3 (${dia3} de 8)`);
+
+  /* E o resto do mês não paga a conta: a cobertura tem de ficar
+     parelha, não compensar o começo com um buraco adiante. */
+  const serie = Array.from({ length: D }, (_, d) => noPosto(d));
+  const menor = Math.min(...serie), maior = Math.max(...serie);
+  ok(maior - menor <= 3, `a cobertura fica parelha no mês inteiro (de ${menor} a ${maior})`);
+
+  /* A regra legal continua valendo onde ela é verificável: nas semanas
+     inteiras dentro do mês, duas folgas por semana. */
+  const probs = E.validate(m, st).filter((p) => p.lv === 'erro');
+  eq(probs.length, 0, 'e sem nenhum erro de regra: a folga que falta na virada é dívida, não erro');
+}
+
+sec('14b. Com histórico de verdade, a cota da virada continua cobrada');
+{
+  /* O abrandamento vale para quem NÃO tem histórico. Quem tem, e nele
+     não folgou, continua devendo as duas folgas dentro do mês — senão
+     a correção acima viraria uma porta para ignorar a regra sempre. */
+  const D = diasDoMes(2027, 0);
+  const comHist = mkEmp(D, { ch: 180, prev: ['', '', '', '', '', '', ''].map(() => '') });
+  comHist.prev = ['T', 'T', 'T', 'T', 'T', 'T', 'T'];   // sete dias trabalhados
+  const semHist = mkEmp(D, { ch: 180, prev: [] });
+  const m = mkModel(2027, 0, [comHist, semHist]);
+  const st = cfg('5x2');
+
+  const reqCom = E.requirement(comHist, m.sheets[0].chTable, m.month, st);
+  const reqSem = E.requirement(semHist, m.sheets[0].chTable, m.month, st);
+  eq(reqCom.alvos[0], 2, 'quem trabalhou a virada inteira deve as duas folgas na semana dela');
+  ok(reqSem.alvos[0] < 2, `quem não tem histórico recebe alvo proporcional (${reqSem.alvos[0]})`);
+  ok(reqSem.minimos[0] <= reqSem.alvos[0], 'com piso não maior que o alvo — é a faixa livre');
+}

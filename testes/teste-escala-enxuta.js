@@ -51,6 +51,9 @@ function paginaDeTeste() {
   } };
 <\/script>
 <script src="../node_modules/xlsx/dist/xlsx.full.min.js"><\/script>
+<!-- A exportação distribui as folgas antes de montar o arquivo, e quem
+     distribui é o motor de folgas. -->
+<script src="../js/folgas-engine.js"><\/script>
 <script src="../js/escala.js"><\/script>
 <!-- A exportação para preencher monta o arquivo com o mesmo construtor
      dos modelos de folga; sem ele, o botão não teria o que chamar. -->
@@ -1567,16 +1570,20 @@ function paginaDeTeste() {
         ], atualizadoEm: null });
 
         /* Intercepta a gravação: o que interessa é o workbook, não o
-           download — e um download de verdade não acontece aqui. */
+           download — e um download de verdade não acontece aqui.
+
+           O gancho é o `gravar` do gerador de modelos, não o
+           `XLSX.writeFile`: a gravação passou a reescrever o zip para
+           congelar os painéis, e o writeFile virou só o plano B. */
         let capturado = null, nomeArq = '';
-        const orig = XLSX.writeFile;
-        XLSX.writeFile = (wb, nome) => { capturado = wb; nomeArq = nome; };
+        const orig = FolgaModelos.gravar;
+        FolgaModelos.gravar = async (wb, nome) => { capturado = wb; nomeArq = nome; };
         const msgs = [];
         const origMsg = window.escalaMsg;
         window.escalaMsg = (t) => msgs.push(String(t));
         try {
           await escalaExportarParaPreencher();
-        } finally { XLSX.writeFile = orig; window.escalaMsg = origMsg; }
+        } finally { FolgaModelos.gravar = orig; window.escalaMsg = origMsg; }
 
         if (!capturado) return { erro: 'nada foi gerado', msgs };
         const abas = capturado.SheetNames;
@@ -1591,7 +1598,18 @@ function paginaDeTeste() {
           conta[a] = vagas;
         }
         const bd = capturado.Sheets.BD;
-        return { abas, conta, nomeArq, msgs,
+        /* Conta as folgas escritas nos dias das abas de escala. */
+        let folgas = 0;
+        for (const a of abas) {
+          if (a === 'BD' || a === 'INSTRUÇÕES') continue;
+          const ws = capturado.Sheets[a];
+          for (const ref of Object.keys(ws)) {
+            if (ref[0] === '!') continue;
+            const v = ws[ref].v;
+            if (v === 'F' || v === 'FA') folgas++;
+          }
+        }
+        return { abas, conta, nomeArq, msgs, folgas, erroGerar: window.__erroGerar || null,
           bdCabecalho: [bd.A1 && bd.A1.v, bd.B1 && bd.B1.v, bd.C1 && bd.C1.v],
           bdPrimeiro: bd.C2 && bd.C2.v };
       });
@@ -1617,6 +1635,23 @@ function paginaDeTeste() {
       ok(r.bdPrimeiro === 'ANA PAULA SOUZA', 'e com o efetivo da base dentro');
       ok((r.msgs || []).some((m) => /posi/i.test(m) && /BD/.test(m)),
         'e a tela diz quantas posições saíram e onde está o efetivo');
+
+      /* As folgas saem distribuídas mesmo sem ninguém alocado.
+
+         Sem isto o arquivo abria com o mês todo em branco, e não havia
+         como saber quantos estariam no posto em cada dia — que é a
+         pergunta que a escala existe para responder antes de a operação
+         começar. A posição vazia é tratada como vaga em aberto, que é o
+         que ela é, e o motor já sabe distribuir folga para vaga. */
+      ok(r.folgas > 0, `o arquivo sai com as folgas já distribuídas (${r.folgas})`
+        + (r.erroGerar ? ' — erro: ' + String(r.erroGerar).slice(0, 300) : ''));
+      ok((r.msgs || []).some((m) => /5x2/.test(m)), 'e a tela diz em que regime foram geradas');
+
+      /* 5x2 são duas folgas por semana; 6x1, uma. Num mês de 31 dias
+         com 9 posições, o 5x2 passa de 70 folgas e o 6x1 não chega a
+         50 — a diferença é grande o bastante para o teste notar se o
+         regime trocar sozinho. */
+      ok(r.folgas >= 60, `e em quantidade compatível com 5x2, não com 6x1 (${r.folgas})`);
     }
 
     sec('8z4. Sem dimensionamento não há o que exportar');
@@ -1627,13 +1662,13 @@ function paginaDeTeste() {
       const r = await page.evaluate(async () => {
         window._escalaPosicoesDim = [];
         let gerou = false, buscouEfetivo = false;
-        const orig = XLSX.writeFile; XLSX.writeFile = () => { gerou = true; };
+        const orig = FolgaModelos.gravar; FolgaModelos.gravar = async () => { gerou = true; };
         const origEf = window.fgmEfetivoDaBase;
         window.fgmEfetivoDaBase = async () => { buscouEfetivo = true; return { pessoas: [] }; };
         const msgs = []; const origMsg = window.escalaMsg;
         window.escalaMsg = (t) => msgs.push(String(t));
         try { await escalaExportarParaPreencher(); }
-        finally { XLSX.writeFile = orig; window.escalaMsg = origMsg; window.fgmEfetivoDaBase = origEf; }
+        finally { FolgaModelos.gravar = orig; window.escalaMsg = origMsg; window.fgmEfetivoDaBase = origEf; }
         return { gerou, msgs, buscouEfetivo };
       });
       ok(!r.gerou, 'nada é baixado');

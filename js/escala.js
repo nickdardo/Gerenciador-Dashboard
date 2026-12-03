@@ -9202,7 +9202,7 @@ async function escalaExportarParaPreencher() {
   }
 
   const abas = [];
-  let posicoes = 0, comGente = 0;
+  let posicoes = 0, comGente = 0, seq = 0;
   for (const [grupo, malha] of malhaPorGrupo) {
     /* Uma fila de candidatos por horário de entrada. Cada posição puxa
        da fila do seu horário; o que sobrar na fila é gente alocada num
@@ -9229,6 +9229,14 @@ async function escalaExportarParaPreencher() {
           posicao: true,
           mat: c ? c.matricula : null,
           funcao, entrada: h.entrada, saida: h.saida,
+          /* A carga mensal que esta posição planeja. O dimensionamento
+             guarda a jornada DIÁRIA ("6H"); a meta de folgas do mês sai
+             da carga MENSAL, então a jornada é convertida pela mesma
+             tabela de CH que a planilha carrega. É estimativa: vale
+             enquanto a posição está vazia e some assim que alguém for
+             digitado, quando passa a valer a CH da pessoa. */
+          chPlanejada: escalaChMensalDaJornada(h.jornada),
+          chave: `V-${String(++seq).padStart(4, '0')}`,
         });
       }
       grupos.push({
@@ -9250,6 +9258,55 @@ async function escalaExportarParaPreencher() {
 
   if (!abas.length) { escalaMsg('O dimensionamento deste mês não pede nenhuma posição.', true); return; }
 
+  /* As folgas saem geradas, mesmo nas posições sem ninguém.
+
+     Sem isto o arquivo abria com o mês todo em branco, e não havia como
+     saber quantos estariam no posto em cada dia — que é a pergunta que
+     a escala existe para responder antes de a operação começar.
+
+     A geração não tem caminho próprio: monta-se o MESMO arquivo com
+     cada posição ocupada por uma vaga, entrega-se ao motor de folgas de
+     sempre e lê-se o que ele escreveu. Uma posição vazia é literalmente
+     uma vaga em aberto — o motor já sabe tratar disso, inclusive
+     contando-a na cobertura. */
+  escalaMsg('Montando o arquivo — distribuindo as folgas das posições…');
+  let geradas = 0;
+  try {
+    const porChave = new Map();
+    const abasVaga = abas.map((a) => ({
+      nome: a.nome, titulo: a.titulo, linhasFormula: 0,
+      grupos: a.grupos.map((g) => ({
+        nome: g.nome,
+        pessoas: g.pessoas.map((p) => {
+          porChave.set(p.chave, p);
+          return { mat: p.chave, nome: p.funcao || 'POSIÇÃO', vaga: true,
+            ch: p.chPlanejada, entrada: p.entrada, saida: p.saida };
+        }),
+      })),
+    }));
+    const wbGerar = FolgaModelos.construirLivre({
+      ano, mes0: mesNum - 1, base, abas: abasVaga, instrucoes: false,
+    });
+    const E = window.FolgaEngine;
+    const modelo = E.buildModel(await E.loadWorkbook(XLSX.write(wbGerar, { bookType: 'xlsx', type: 'array' })));
+    const st = Object.assign(E.defaultSettings(), { regime: '5x2' });
+    E.generate(modelo, st, { passes: 4 });
+    for (const sh of modelo.sheets) for (const b of sh.blocks) for (const g of b.groups) for (const e of g.emps) {
+      const p = porChave.get(String(e.mat));
+      if (!p) continue;
+      p.dias = e.gen.map((c, i) => e.manual[i] || c || '');
+      geradas += p.dias.filter(Boolean).length;
+    }
+  } catch (e) {
+    /* Falhar a distribuição não pode custar o arquivo: a malha e a BD
+       continuam valendo, e preencher folga à mão é o que se fazia
+       antes. O aviso vai junto para ninguém achar que o mês em branco
+       é o resultado. */
+    console.warn('[escala] não consegui gerar as folgas da exportação:', e && e.stack);
+    if (typeof window !== 'undefined') window.__erroGerar = String(e && e.stack || e);
+    escalaMsg(`Não consegui distribuir as folgas (${e && e.message}). O arquivo sai com os dias em branco.`, true);
+  }
+
   const wb = FolgaModelos.construirLivre({
     ano, mes0: mesNum - 1, base, abas, efetivo,
     subtitulo: `${base} · ${typeof adhMonthLabel === 'function' ? adhMonthLabel(mes) : mes} · posições do dimensionamento`,
@@ -9257,7 +9314,23 @@ async function escalaExportarParaPreencher() {
   await FolgaModelos.gravar(wb, `Escala_para_preencher_${base}_${mes}.xlsx`, wb._abasEscala);
 
   const semPosicao = todos.length - comGente;
-  escalaMsg(`Arquivo baixado: ${posicoes} posição(ões) em ${abas.length} aba(s), ${comGente} já com gente.`
+  escalaMsg(`Arquivo baixado: ${posicoes} posição(ões) em ${abas.length} aba(s), ${comGente} já com gente`
+    + `${geradas ? `, ${geradas} folga(s) já distribuídas no regime 5x2` : ''}.`
     + ` Na planilha, digite a matrícula e o nome aparece — o efetivo da base está na aba BD.`
     + (semPosicao > 0 ? ` ${semPosicao} pessoa(s) da escala não entraram: não têm posição no dimensionamento deste mês.` : ''));
+}
+
+/* A carga MENSAL que corresponde a uma jornada diária.
+
+   O dimensionamento guarda a jornada do dia ("6H"); a meta de folgas do
+   mês sai da carga mensal, que é o que a tabela de CH da planilha
+   entende. A volta não é unívoca — 100h e 120h têm a mesma jornada de
+   4h —, e nesses casos vale a que a operação mais usa: no cadastro de
+   GRU são 171 pessoas em 120h contra 80 em 100h.
+
+   É estimativa, e só vale enquanto a posição está vazia: assim que uma
+   matrícula é digitada, a planilha passa a usar a CH da pessoa. */
+function escalaChMensalDaJornada(jornada) {
+  const j = Number(jornada) || 0;
+  return ({ 2: 60, 3: 90, 4: 120, 6: 180, 7: 210 })[j] || 180;
 }

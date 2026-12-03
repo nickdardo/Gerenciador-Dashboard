@@ -615,12 +615,34 @@
      A diferença entre os dois é dívida legítima — a segunda folga cai nos
      primeiros dias do mês seguinte, que é o que a semana de segunda a
      domingo permite. O validador escreve isso em vez de acusar falta. */
-  function alvosDaSemana(semanas, porSemana, folgasNoPrev) {
+  /* Uma semana é BRANDA quando a cota dela não pode ser cobrada inteira.
+
+     Duas situações: a semana aberta no fim do mês, que continua no mês
+     seguinte, e — esta é nova — a semana da virada quando não há
+     histórico nenhum do mês anterior.
+
+     A segunda apareceu quando as colunas do mês anterior saíram da
+     planilha. Sem elas, `folgasNoRabicho` devolve zero, e zero era lido
+     como "não houve folga lá, então as duas desta semana têm de caber
+     aqui". Numa virada de três dias isso obriga quase todo mundo a
+     folgar dois dos três — e a cobertura do início do mês some. Medi:
+     8 posições, 8 folgas no dia 1º, ninguém no posto.
+
+     Zero folgas no rabicho não é a mesma coisa que zero folgas lá: é
+     não saber. Diante de não saber, a semana vira proporcional, com
+     faixa livre entre o piso e o ideal, e o solver escolhe pela
+     cobertura em vez de ser forçado. O validador continua apontando a
+     dívida da virada. */
+  const brandaSemHistorico = (s, semHistorico) => s.aberta || (s.antes && semHistorico);
+
+
+  function alvosDaSemana(semanas, porSemana, folgasNoPrev, semHistorico) {
     return semanas.map((s) => {
       const dias = s.fim - s.ini + 1;
       let alvo;
-      if (s.aberta) alvo = dias >= 4 ? Math.min(porSemana, dias) : Math.round(porSemana * dias / 7);
-      else if (s.antes) alvo = porSemana - (folgasNoPrev || 0);
+      if (brandaSemHistorico(s, semHistorico)) {
+        alvo = dias >= 4 ? Math.min(porSemana, dias) : Math.round(porSemana * dias / 7);
+      } else if (s.antes) alvo = porSemana - (folgasNoPrev || 0);
       else alvo = porSemana;
       /* Nunca mais folgas do que a semana tem dia DENTRO deste mês.
          Novembro/2026 começa num domingo: a semana do dia 1º tem um dia só
@@ -639,9 +661,9 @@
      passar disso o solver tenta, e não conseguindo não é falta: é a
      segunda folga da semana caindo no mês seguinte, como a regra de
      segunda a domingo permite. */
-  function minimosDaSemana(semanas, alvos, porSemana) {
+  function minimosDaSemana(semanas, alvos, porSemana, semHistorico) {
     return semanas.map((s, i) => {
-      if (!s.aberta) return alvos[i];
+      if (!brandaSemHistorico(s, semHistorico)) return alvos[i];
       const dias = s.fim - s.ini + 1;
       return Math.min(alvos[i], Math.round(porSemana * dias / 7));
     });
@@ -683,15 +705,18 @@
     if (porSemana != null && dow) {
       const semanas = semanasDoMes(D, dow);
       const noPrev = folgasNoRabicho(emp.prev, semanas[0] ? semanas[0].antes : 0, st);
-      const alvos = alvosDaSemana(semanas, porSemana, noPrev);
-      const minimos = minimosDaSemana(semanas, alvos, porSemana);
+      /* Sem rabicho nenhum não se sabe o que aconteceu na virada — e
+         não saber é diferente de saber que não houve folga. */
+      const semHistorico = !emp.prev || !emp.prev.length || !emp.prev.some((c) => c && String(c).trim());
+      const alvos = alvosDaSemana(semanas, porSemana, noPrev, semHistorico);
+      const minimos = minimosDaSemana(semanas, alvos, porSemana, semHistorico);
       const required = alvos.reduce((a, b) => a + b, 0);
       const requiredMin = minimos.reduce((a, b) => a + b, 0);
       /* `required` é o que o solver persegue; `requiredMin`, o que o
          validador cobra. Cobrar o ideal faria a semana da virada com uma
          folga só — que a regra permite — aparecer como "falta 1 folga". */
       return { required: Math.min(required, D), requiredMin: Math.min(requiredMin, D),
-        maxH: row ? row.maxH : null, jorn, known: !!row, semanas, alvos, minimos, porSemana };
+        maxH: row ? row.maxH : null, jorn, known: !!row, semanas, alvos, minimos, porSemana, semHistorico };
     }
     if (row) {
       const maxWork = Math.floor(row.maxH / row.jorn + 1e-9);
@@ -805,6 +830,9 @@
         /* 1 = fecha duro (semana inteira dentro do mês: faltar é erro).
            2 = fecha brando (semana da virada: o piso é duro, o que passa
            dele é preferência que perde para a cobertura). */
+        /* 2 = fecha brando: o que não couber cabe no mês seguinte.
+           A virada sem histórico fecha FIRME, mas num alvo
+           proporcional — ver alvosDaSemana. */
         semFecha[s.fim] = s.aberta ? 2 : 1;
       });
     }

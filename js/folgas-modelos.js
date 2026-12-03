@@ -79,7 +79,10 @@
   }
 
   const COL_CH = 50;        // a tabela de CH mora longe da grade, à direita
-  const DIAS_PREV = 7;      // rabicho do mês anterior: histórico de sequência
+  /* Zero desde que as colunas do mês anterior saíram da planilha. Fica
+     exportado porque chamadores antigos o consultam para dimensionar o
+     que escrevem, e um `undefined` ali vira NaN silencioso. */
+  const DIAS_PREV = 0;
 
   /* ---------------------------------------------------------- uma aba ---- */
 
@@ -115,23 +118,23 @@
     const C0 = 7;                                 // dia 1º do mês da escala
     const FIM_MES = C0 + D - 1;                   // último dia do mês
 
-    /* Os dias do mês anterior vêm DEPOIS do mês, não antes.
+    /* O mês da escala, e só ele.
 
-       Eles existem por um motivo real: é por eles que o painel sabe
-       quantos dias seguidos cada um já vinha trabalhando na virada, e
-       sem isso o mês pode abrir emendando um sétimo dia de trabalho.
+       Havia aqui sete colunas com os últimos dias do mês anterior. Elas
+       serviam para o painel saber quem vinha emendando dias de trabalho
+       na virada — informação real e útil. Só que a planilha de janeiro
+       passava do dia 31 e continuava em dezembro, e quem abria via uma
+       escala que não fecha no mês. Tentei pô-las antes do dia 1º e
+       depois do dia 31; em nenhum dos dois lugares elas deixaram de
+       confundir.
 
-       Mas vinham primeiro, e aí a escala de janeiro abria em 25/12. Quem
-       olhava via sete colunas de dezembro antes do dia 1º e concluía,
-       com razão, que a escala estava errada — uma escala de janeiro vai
-       do dia 1 ao 31, e é isso que ela tem de mostrar ao abrir.
-
-       Mudar de lado não custa nada ao motor: ele acha as datas pela
-       linha de datas e separa mês da escala de histórico comparando as
-       DATAS, não as posições. Dia 25/12 continua sendo 25/12 esteja na
-       coluna H ou na AL. */
-    const C_PREV0 = FIM_MES + 1;                  // primeira coluna do histórico
-    const L = C_PREV0 + DIAS_PREV - 1;            // última coluna de data
+       Saíram. O histórico da virada continua existindo onde ele de fato
+       mora, que é o banco: a exportação da escala online gera as folgas
+       no próprio painel, e ali o mês anterior está inteiro à disposição.
+       O que se perde é o caso do modelo em branco preenchido à mão e
+       subido direto — esse mês abre sem saber da virada, e a instrução
+       diz isso. */
+    const L = FIM_MES;                            // última coluna de data
     /* Depois das datas ficam só as duas que quase ninguém usa e o
        alarme: fora da vista, porque na maior parte das linhas estão
        vazias. */
@@ -154,20 +157,6 @@
     set(HDR, C_ENT, 'HORÁRIO');
     set(HDR, C_CH, 'CARGA HORARIA');
 
-    // Primeiro o mês da escala, inteiro; o histórico vem depois dele.
-    for (let i = 0; i < DIAS_PREV; i++) {
-      const s = prim - DIAS_PREV + i;
-      const c = C_PREV0 + i;
-      const d = new Date(EPOCA + s * 86400000);
-      set(HDR, c, DOW[d.getUTCDay()]);
-      set(LINHA_DATA, c, s);
-      datas.push([LINHA_DATA, c]);
-    }
-    /* Uma tarja acima da primeira coluna do histórico. Sem ela, sete
-       datas de outro mês no fim da linha são um enigma; com ela, são o
-       que são. Vai na linha 2, que daquela coluna em diante está
-       vazia. */
-    set(2, C_PREV0, `ÚLTIMOS DIAS DE ${MESES[(mes0 + 11) % 12].toUpperCase()} — só para o painel saber quem vinha emendando dias de trabalho na virada`);
     for (let dia = 1; dia <= D; dia++) {
       const c = C0 + dia - 1;
       const s = prim + dia - 1;
@@ -210,12 +199,33 @@
     /* A matrícula é a 1ª coluna da faixa procurada, como o PROCV exige:
        na BD ela é a coluna B, então a faixa começa em B. */
     const BD = 'BD!$B:$G';
-    const busca = (lin, col) => `IFERROR(VLOOKUP($A${lin},${BD},${col},FALSE),"")`;
+    /* Procura pela forma digitada e, falhando, pela forma trocada.
+
+       A BD passou a gravar a matrícula como número, que é o conserto de
+       verdade. Mas a BD é uma aba: alguém vai colar linhas nela vindas
+       de outro sistema, e o que se cola costuma vir como texto. Quando
+       isso acontecer, a segunda tentativa acha assim mesmo, em vez de
+       devolver uma linha vazia que ninguém sabe explicar.
+
+       `$A&""` transforma número em texto; `VALUE` faz o inverso e erra
+       em matrícula com letra, por isso o IFERROR em volta. */
+    const chave = (lin) => `IF(ISTEXT($A${lin}),IFERROR(VALUE($A${lin}),$A${lin}),$A${lin}&"")`;
+    const busca = (lin, col) =>
+      `IFERROR(VLOOKUP($A${lin},${BD},${col},FALSE),IFERROR(VLOOKUP(${chave(lin)},${BD},${col},FALSE),""))`;
 
     function formulasDaLinha(lin, opts = {}) {
       const A = `$A${lin}`;
       formulas.push([lin, C_NOME, `IF(${A}="","",${busca(lin, 2)})`]);
-      formulas.push([lin, C_CH, `IF(${A}="","",${busca(lin, 4)})`]);
+      /* A carga horária da linha.
+
+         Com alguém digitado, é a DELE — é a CH da pessoa que define a
+         meta de folgas do mês. Sem ninguém, cai na carga que o
+         dimensionamento planejou para a posição, que é o que permite
+         distribuir folga numa posição ainda vazia e ter noção de
+         quantos vão estar no posto. */
+      formulas.push([lin, C_CH, opts.chPlanejada
+        ? `IF(${A}="",${opts.chPlanejada},${busca(lin, 4)})`
+        : `IF(${A}="","",${busca(lin, 4)})`]);
       if (opts.funcao) formulas.push([lin, C_FUNCAO, `IF(${A}="","",${busca(lin, 3)})`]);
       /* Saída = entrada + jornada da CH, com uma hora de intervalo a
          partir de 210h — a mesma regra de escalaSaidaCalculada. MOD
@@ -271,8 +281,50 @@
 
     // Pessoas.
     let r = LINHA_DATA + 1;
+    /* O resumo por dia, no fim de cada grupo.
+
+       Nasceu de um pedido claro: saber, olhando a planilha, quantos vão
+       estar no posto em cada dia do mês. Com as folgas já distribuídas,
+       a conta é a diferença entre as posições que o dimensionamento
+       pede e quem está fora naquele dia.
+
+       Os rótulos começam com TOTAL de propósito, e isso não é estilo: o
+       motor lê qualquer texto na coluna A como TÍTULO DE GRUPO, e três
+       linhas de resumo no meio da aba virariam três grupos fantasmas
+       engolindo as pessoas abaixo delas. "TOTAL" é o prefixo que ele já
+       ignora — é assim que as planilhas da operação sempre fecharam
+       blocos. */
+    const AUSENTES = ['F', 'FA', 'L', 'K', 'AF', 'CH'];
+    const faixa = (c, r0, r1) => `${colLetra(c)}${r0}:${colLetra(c)}${r1}`;
+    function resumo(rotulo, r0, r1, quantas) {
+      if (r1 < r0) return;
+      set(r, 1, `TOTAL DE POSIÇÕES${rotulo}`);
+      for (let d = 0; d < D; d++) set(r, C0 + d, quantas);
+      r++;
+      set(r, 1, `TOTAL DE FOLGAS NO DIA${rotulo}`);
+      for (let d = 0; d < D; d++) {
+        const f = faixa(C0 + d, r0, r1);
+        formulas.push([r, C0 + d, `COUNTIF(${f},"F")+COUNTIF(${f},"FA")`]);
+      }
+      r++;
+      set(r, 1, `TOTAL TRABALHANDO NO DIA${rotulo}`);
+      for (let d = 0; d < D; d++) {
+        const f = faixa(C0 + d, r0, r1);
+        /* Posições menos todo mundo que não está no posto: folga, folga
+           adicional, férias, curso, afastamento e compensação. Curso
+           conta como dia trabalhado para a meta de folgas da pessoa,
+           mas quem está em curso não está cobrindo a operação — e é a
+           operação que esta linha mede. */
+        formulas.push([r, C0 + d,
+          `${quantas}-SUMPRODUCT(COUNTIF(${f},{${AUSENTES.map((c) => `"${c}"`).join(';')}}))`]);
+      }
+      r++;
+    }
+
+    const blocos = [];                            // [r0, r1] de cada grupo
     for (const g of grupos) {
       if (g.nome) { set(r, 1, g.nome); r++; }
+      const r0Grupo = r;
       for (const p of g.pessoas) {
         /* A linha de POSIÇÃO.
 
@@ -293,7 +345,15 @@
           if (entP !== null) set(r, C_ENT, entP);
           const saiP = fracao(p.saida);
           if (saiP !== null) set(r, C_SAI, saiP);
-          formulasDaLinha(r, { saida: false, funcao: false, funcaoPosicao: true });
+          formulasDaLinha(r, { saida: false, funcao: false, funcaoPosicao: true, chPlanejada: p.chPlanejada || 0 });
+          /* As folgas que o painel já distribuiu nesta posição. É o que
+             permite ver quantos estarão no posto em cada dia antes de
+             haver gente — e o `continue` logo abaixo faz esta linha
+             pular o bloco comum que escreve os dias, então ele precisa
+             estar aqui também. */
+          if (Array.isArray(p.dias)) {
+            for (let i = 0; i < D && i < p.dias.length; i++) set(r, C0 + i, p.dias[i] || '');
+          }
           r++;
           continue;
         }
@@ -322,26 +382,24 @@
            folha limpa: o motor distribuiria folga por cima das férias
            de quem está de férias, e o arquivo sairia bonito e errado.
 
-           `dias` é o mês (índice 0 = dia 1º) e `prev` são os
-           DIAS_PREV dias do mês anterior, na mesma ordem das colunas. */
+           `dias` é o mês, índice 0 = dia 1º. */
         if (Array.isArray(p.dias)) {
           for (let i = 0; i < D && i < p.dias.length; i++) set(r, C0 + i, p.dias[i] || '');
         }
-        if (Array.isArray(p.prev)) {
-          /* O rabicho é alinhado pela DIREITA: `prev` pode vir mais
-             curto que DIAS_PREV (mês anterior sem escala no painel, ou
-             pessoa admitida no meio), e o dia colado no 1º é sempre o
-             último do vetor. Alinhar pela esquerda jogaria o histórico
-             para longe da virada e o motor leria sequência errada. */
-          const desloc = DIAS_PREV - p.prev.length;
-          for (let i = 0; i < p.prev.length; i++) {
-            const c = C_PREV0 + desloc + i;
-            if (c >= C_PREV0) set(r, c, p.prev[i] || '');
-          }
-        }
         r++;
       }
+      if (r > r0Grupo) { blocos.push([r0Grupo, r - 1]); resumo('', r0Grupo, r - 1, r - r0Grupo); }
       r++;                                        // uma linha de respiro
+    }
+
+    /* E o mesmo resumo para a aba inteira, somando os grupos.
+
+       A faixa passa por cima das linhas de resumo de cada grupo, e isso
+       é seguro: elas guardam números, e COUNTIF por código de texto não
+       os enxerga. */
+    if (blocos.length > 1) {
+      const r0 = blocos[0][0], r1 = blocos[blocos.length - 1][1];
+      resumo(' · ABA INTEIRA', r0, r1, blocos.reduce((n, [a2, b2]) => n + (b2 - a2 + 1), 0));
     }
 
     /* As linhas que se preenchem sozinhas.
@@ -360,7 +418,18 @@
        resultado vazio. Quando a matrícula é digitada, quem recalcula é o
        Excel, na hora. */
     const quantas = Number(linhasFormula) || 0;
-    for (let i = 0; i < quantas; i++, r++) formulasDaLinha(r, { saida: true, funcao: true });
+    if (quantas > 0) {
+      /* As linhas de sobra ganham um título próprio.
+
+         Sem ele, quem for acrescentado aqui entra no último grupo que o
+         motor viu — o último horário da última aba —, e passa a ser
+         contado na cobertura daquele horário. Com título, ele fica num
+         grupo à parte, que é a verdade: ainda não foi posto em grupo
+         nenhum. */
+      set(r, 1, 'SEM GRUPO — LINHAS PARA ACRESCENTAR GENTE');
+      r++;
+      for (let i = 0; i < quantas; i++, r++) formulasDaLinha(r, { saida: true, funcao: true });
+    }
 
     /* No modelo vazio sobram linhas em branco para digitar. Elas não são
        lidas por ninguém — é espaço de trabalho. */
@@ -390,7 +459,21 @@
     const linhas = [['Base', 'Matrícula', 'Nome', 'Função', 'C.H.', 'Admissão', 'Situação']];
     for (const p of pessoas || []) {
       linhas.push([
-        p.base || base || '', p.mat, p.nome, p.funcao || '',
+        p.base || base || '',
+        /* Matrícula como NÚMERO quando for só dígitos.
+
+           Este é o defeito que deixava a planilha sem saída. O cadastro
+           devolve a matrícula como texto, e era assim que ela caía aqui.
+           Quem digitava 254973 na escala não achava ninguém — o PROCV
+           exato não casa número com texto. Quem digitava como texto
+           achava o nome e quebrava a leitura no painel, que exige número
+           na coluna A. Não existia forma certa de digitar.
+
+           Matrícula com letra ou com zero à esquerda continua texto: ali
+           o zero é significativo e virar número o apagaria. */
+        /^\d+$/.test(String(p.mat ?? '').trim()) && !/^0\d/.test(String(p.mat).trim())
+          ? Number(p.mat) : p.mat,
+        p.nome, p.funcao || '',
         /* Número, não texto. O PROCV devolve o que encontrar, e uma CH
            que chegue como "180h" deixa a pessoa sem meta de folga no
            6x1 — sem erro nenhum, só sem folga. */
