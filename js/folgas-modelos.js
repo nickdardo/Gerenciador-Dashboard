@@ -112,10 +112,29 @@
        muda nada para ele; e as colunas de apoio ele passou a procurar
        também à esquerda quando não as encontra depois do mês. */
     const C_MAT = 1, C_NOME = 2, C_FUNCAO = 3, C_ENT = 4, C_SAI = 5, C_CH = 6;
-    const C0 = 7;                                 // primeira coluna de dia
-    const L = C0 + DIAS_PREV + D - 1;             // última coluna do mês
-    /* Depois do mês ficam só as duas que quase ninguém usa e o alarme:
-       fora da vista, porque na maior parte das linhas estão vazias. */
+    const C0 = 7;                                 // dia 1º do mês da escala
+    const FIM_MES = C0 + D - 1;                   // último dia do mês
+
+    /* Os dias do mês anterior vêm DEPOIS do mês, não antes.
+
+       Eles existem por um motivo real: é por eles que o painel sabe
+       quantos dias seguidos cada um já vinha trabalhando na virada, e
+       sem isso o mês pode abrir emendando um sétimo dia de trabalho.
+
+       Mas vinham primeiro, e aí a escala de janeiro abria em 25/12. Quem
+       olhava via sete colunas de dezembro antes do dia 1º e concluía,
+       com razão, que a escala estava errada — uma escala de janeiro vai
+       do dia 1 ao 31, e é isso que ela tem de mostrar ao abrir.
+
+       Mudar de lado não custa nada ao motor: ele acha as datas pela
+       linha de datas e separa mês da escala de histórico comparando as
+       DATAS, não as posições. Dia 25/12 continua sendo 25/12 esteja na
+       coluna H ou na AL. */
+    const C_PREV0 = FIM_MES + 1;                  // primeira coluna do histórico
+    const L = C_PREV0 + DIAS_PREV - 1;            // última coluna de data
+    /* Depois das datas ficam só as duas que quase ninguém usa e o
+       alarme: fora da vista, porque na maior parte das linhas estão
+       vazias. */
     const C_GOLD = L + 1, C_EQUIPE = L + 2, C_CONF = L + 3;
 
     set(1, 1, 'GERENCIADOR DE FOLGAS');
@@ -135,17 +154,22 @@
     set(HDR, C_ENT, 'HORÁRIO');
     set(HDR, C_CH, 'CARGA HORARIA');
 
-    // Dias: primeiro o rabicho do mês anterior, depois o mês inteiro.
+    // Primeiro o mês da escala, inteiro; o histórico vem depois dele.
     for (let i = 0; i < DIAS_PREV; i++) {
       const s = prim - DIAS_PREV + i;
-      const c = C0 + i;
+      const c = C_PREV0 + i;
       const d = new Date(EPOCA + s * 86400000);
       set(HDR, c, DOW[d.getUTCDay()]);
       set(LINHA_DATA, c, s);
       datas.push([LINHA_DATA, c]);
     }
+    /* Uma tarja acima da primeira coluna do histórico. Sem ela, sete
+       datas de outro mês no fim da linha são um enigma; com ela, são o
+       que são. Vai na linha 2, que daquela coluna em diante está
+       vazia. */
+    set(2, C_PREV0, `ÚLTIMOS DIAS DE ${MESES[(mes0 + 11) % 12].toUpperCase()} — só para o painel saber quem vinha emendando dias de trabalho na virada`);
     for (let dia = 1; dia <= D; dia++) {
-      const c = C0 + DIAS_PREV + dia - 1;
+      const c = C0 + dia - 1;
       const s = prim + dia - 1;
       const d = new Date(EPOCA + s * 86400000);
       set(HDR, c, DOW[d.getUTCDay()]);
@@ -301,9 +325,7 @@
            `dias` é o mês (índice 0 = dia 1º) e `prev` são os
            DIAS_PREV dias do mês anterior, na mesma ordem das colunas. */
         if (Array.isArray(p.dias)) {
-          for (let i = 0; i < D && i < p.dias.length; i++) {
-            set(r, C0 + DIAS_PREV + i, p.dias[i] || '');
-          }
+          for (let i = 0; i < D && i < p.dias.length; i++) set(r, C0 + i, p.dias[i] || '');
         }
         if (Array.isArray(p.prev)) {
           /* O rabicho é alinhado pela DIREITA: `prev` pode vir mais
@@ -313,8 +335,8 @@
              para longe da virada e o motor leria sequência errada. */
           const desloc = DIAS_PREV - p.prev.length;
           for (let i = 0; i < p.prev.length; i++) {
-            const c = C0 + desloc + i;
-            if (c >= C0) set(r, c, p.prev[i] || '');
+            const c = C_PREV0 + desloc + i;
+            if (c >= C_PREV0) set(r, c, p.prev[i] || '');
           }
         }
         r++;
@@ -415,10 +437,11 @@
       ['   O painel acha o mês por ela. Apagar um dia, transformar a data em texto ou'],
       ['   reordenar as colunas faz a aba inteira ser descartada na leitura.'],
       [],
-      ['2. OS DIAS CINZAS À ESQUERDA DO DIA 1º'],
-      ['   São os últimos dias do mês passado. Preencha com o que a pessoa fez de verdade:'],
-      ['   é assim que o painel sabe quantos dias seguidos ela já vinha trabalhando e não'],
-      ['   emenda um sétimo dia na virada do mês. Em branco, o mês começa do zero.'],
+      ['2. OS SETE DIAS DO MÊS PASSADO, DEPOIS DO DIA 31'],
+      ['   Ficam no fim da linha, com uma tarja em cima dizendo de que mês são. Preencha com'],
+      ['   o que a pessoa fez de verdade: é assim que o painel sabe quantos dias seguidos ela'],
+      ['   já vinha trabalhando e não emenda um sétimo dia na virada. Em branco, o mês começa'],
+      ['   do zero — nada quebra, só se perde essa conferência.'],
       [],
       ['3. UMA LINHA POR PESSOA — DIGITE SÓ A MATRÍCULA'],
       ['   Coluna A: a matrícula, como NÚMERO. Nome, carga horária e função aparecem sozinhos,'],

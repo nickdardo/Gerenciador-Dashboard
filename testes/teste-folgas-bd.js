@@ -335,6 +335,29 @@ wb.save(${JSON.stringify(entrada)})
       'as seis colunas de identidade vêm antes dos dias, na ordem da tela');
     ok(typeof (ws.G4 || {}).v === 'number', 'e o mês começa logo depois delas');
 
+    /* A escala de um mês abre nesse mês.
+
+       Os sete dias do mês anterior vinham primeiro, e a escala de
+       janeiro abria em 25/12: quem olhava via dezembro antes do dia 1º
+       e concluía, com razão, que estava errada. Eles continuam no
+       arquivo — é por eles que o painel sabe quem vinha emendando dias
+       de trabalho na virada —, mas depois do dia 31.
+
+       O motor não se importa: separa mês de histórico comparando as
+       DATAS, não as posições. Quem se importava era quem abria. */
+    const serial = (ref) => (ws[ref] || {}).v;
+    const dataDe = (v) => new Date(Date.UTC(1899, 11, 30) + v * 86400000);
+    const prim = dataDe(serial('G4'));
+    eq(prim.getUTCDate(), 1, 'a primeira coluna de data é o dia 1º');
+    eq(prim.getUTCMonth(), 11, 'do mês da escala (dezembro, no caso deste teste)');
+    const ultimo = dataDe(serial(FM.colLetra(6 + 31) + '4'));
+    eq(ultimo.getUTCDate(), 31, 'a última do mês é o dia 31');
+    /* E o histórico vem logo depois, ainda legível como data. */
+    const hist = dataDe(serial(FM.colLetra(6 + 31 + 1) + '4'));
+    eq(hist.getUTCMonth(), 10, 'e só então começam os dias do mês anterior');
+    ok(/ÚLTIMOS DIAS DE NOVEMBRO/.test(String((ws[FM.colLetra(6 + 31 + 1) + '2'] || {}).v || '')),
+      'com uma tarja em cima dizendo de que mês são');
+
     /* O painel congelado não é enfeite: sem ele, rolar até o dia 20
        esconde a matrícula e quem preenche passa a contar linhas. O
        SheetJS não escreve <pane> nenhum, então isto só existe porque o
