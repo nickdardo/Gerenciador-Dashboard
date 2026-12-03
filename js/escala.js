@@ -1195,6 +1195,14 @@ function escalaGradeRenderShell(el, ano, mesNum, diasNoMes) {
           </select>
         </div>
         ${escalaFiltroDiaHTML(ano, mesNum, diasNoMes)}
+        ${escalaEhCapacity() ? `<div>
+          <label style="font-size:10.5px;color:var(--text-muted);display:block;margin-bottom:3px">Coluna Grupo</label>
+          <select class="adh-month-select" onchange="escalaSetColunaGrupo(this.value)"
+            title="O local que o dimensionamento pede para cada posição: triagem, interline, TPS3, OOG…">
+            <option value="1" ${escalaMostrarColunaGrupo() ? 'selected' : ''}>Mostrar</option>
+            <option value="0" ${escalaMostrarColunaGrupo() ? '' : 'selected'}>Ocultar</option>
+          </select>
+        </div>` : ''}
         <div>
           <label style="font-size:10.5px;color:var(--text-muted);display:block;margin-bottom:3px">Regime de folgas</label>
           <select class="adh-month-select" onchange="escalaSetRegimeFolgas(this.value)"
@@ -2627,6 +2635,28 @@ function escalaSetorDaPessoa(c, ano, mesNum, diasNoMes) {
   return semFuncao || 'Sem setor';
 }
 
+/* A coluna Grupo liga e desliga, e começa ligada.
+
+   Ligada porque é informação que o arquivo tem e a tela não mostrava;
+   desligável porque são mais 150px numa grade que já disputa espaço com
+   31 colunas de dia, e nem todo trabalho precisa do local à vista. */
+function escalaMostrarColunaGrupo() {
+  if (window._escalaColunaGrupo === undefined) {
+    let v = null;
+    try { v = localStorage.getItem('gde_escala_coluna_grupo'); } catch (_) {}
+    window._escalaColunaGrupo = v === null ? true : v === '1';
+  }
+  return !!window._escalaColunaGrupo;
+}
+function escalaSetColunaGrupo(valor) {
+  window._escalaColunaGrupo = valor === '1' || valor === true;
+  try { localStorage.setItem('gde_escala_coluna_grupo', window._escalaColunaGrupo ? '1' : '0'); } catch (_) {}
+  escalaGradeAtualiza();
+  escalaMsg(window._escalaColunaGrupo
+    ? 'Coluna Grupo à vista — é o local que o dimensionamento pede para cada posição.'
+    : 'Coluna Grupo oculta.');
+}
+
 const escalaModoColunas = () =>
   (ESCALA_MODOS_COLUNA[window._escalaModoColunas] ? window._escalaModoColunas : 'enxuto');
 // O layout enxuto vale para as duas escalas; o botão Colunas devolve as
@@ -3128,7 +3158,19 @@ function escalaMalhaDoDimensionamento() {
 
        A jornada sofria o mesmo: o balde guardava a da primeira linha,
        então um horário com 6H e 3H juntos mostrava uma só. */
-    const chave = `${p.funcao || '?'}|${p.entrada || '?'}–${p.saida || '?'}`;
+    /* O SETOR entra na chave pelo mesmo motivo que a função entrou.
+
+       No arquivo do dimensionamento, o mesmo horário e a mesma função
+       aparecem repartidos por local — 3 ASA de 6H na TRIAGEM TÉRREO, 2
+       no G7, 8 no DESEMBARQUE G3, 5 no INTERLINE. Sem o setor na chave,
+       as 29 posições das 19:00 viravam uma só linha, rotulada com o
+       primeiro local que aparecesse, e o resto da informação se perdia
+       antes mesmo de chegar à tela.
+
+       Com ele, cada local é uma posição sua, que é como o arquivo a
+       descreve e como a operação a trata. Os totais não mudam: continua
+       sendo a soma dos mesmos `qtd`. */
+    const chave = `${p.funcao || '?'}|${p.entrada || '?'}–${p.saida || '?'}|${p.setor || ''}`;
     if (!porGrupo.has(grupo)) porGrupo.set(grupo, new Map());
     const g = porGrupo.get(grupo);
     if (!g.has(chave)) {
@@ -3209,11 +3251,55 @@ function escalaVagasVaziasDoGrupo(grupo, gente, ano, mesNum, diasNoMes) {
     cobertas.set(h.entrada, (cobertas.get(h.entrada) || 0) - tem);
     for (let i = 0; i < h.pedido - tem; i++) {
       vazias.push({ entrada: h.entrada, saida: h.saida, jornada: h.jornada,
-                    funcao: h.funcao || [...h.funcoes][0] || '', grupo,
+                    funcao: h.funcao || [...h.funcoes][0] || '', grupo, setor: h.setor || '',
                     chave: escalaChaveVaga(grupo, h.entrada, h.saida, iv++) });
     }
   }
   return vazias;
+}
+
+/* ══════════════════════════════════════════════════════
+   O GRUPO (local) de cada pessoa
+
+   O dimensionamento não pede só função e horário: pede LOCAL — TRIAGEM
+   TÉRREO, TRIAGEM G7, INTERLINE, TPS3, OOG, INTERNACIONAL. É a coluna
+   que diz onde a pessoa vai estar, e era a única informação do arquivo
+   que não chegava à escala.
+
+   O cadastro não tem esse campo, e não deveria ter: o local não é da
+   pessoa, é da POSIÇÃO que ela ocupa no mês. Então ele é derivado do
+   mesmo jeito que a exportação preenche as posições — uma fila por
+   horário de entrada, cada posição puxando da fila do seu horário, na
+   ordem em que a tela desenha. Quem entra às 19:00 ocupa as posições
+   das 19:00 na ordem em que o arquivo as lista.
+
+   É derivação, não registro: não há coluna no banco dizendo "esta
+   pessoa é do G7". A alternativa seria uma migração e um campo novo
+   para preencher à mão em 1.200 linhas. Enquanto a alocação for por
+   horário, esta derivação diz exatamente o que a alocação decidiu. */
+function escalaSetorPorMatricula(ano, mesNum, diasNoMes) {
+  const mapa = new Map();
+  if (!escalaEhCapacity()) return mapa;
+  const todos = window._escalaColabs || [];
+  for (const [grupo, malha] of escalaMalhaDoDimensionamento()) {
+    const fila = new Map();
+    for (const c of todos) {
+      if (escalaFuncaoGrupoDoColab(c).label !== grupo) continue;
+      const e = escalaEntradaEfetivaDoColab(c, ano, mesNum, diasNoMes);
+      if (!e) continue;
+      if (!fila.has(e)) fila.set(e, []);
+      fila.get(e).push(c);
+    }
+    for (const [, h] of malha) {
+      const quantas = (h.pedido || 0);
+      for (let i = 0; i < quantas; i++) {
+        const c = (fila.get(h.entrada) || []).shift();
+        if (!c) break;
+        mapa.set(c.matricula, h.setor || '');
+      }
+    }
+  }
+  return mapa;
 }
 
 /* Quantos horários a malha pede para o grupo — o número que tem de
@@ -3347,7 +3433,7 @@ function escalaGradeEnxutaHTML(ano, mesNum, diasNoMes) {
     </div>`;
   }
 
-  const NCOLS = 4 + (escalaEhCapacity() ? 1 : 0) + diasNoMes + 5;
+  const NCOLS = 4 + (escalaEhCapacity() ? 1 : 0) + (escalaEhCapacity() && escalaMostrarColunaGrupo() ? 1 : 0) + diasNoMes + 5;
 
   /* A grade ocupa a tela inteira, seja qual for o monitor.
 
@@ -3374,15 +3460,21 @@ function escalaGradeEnxutaHTML(ano, mesNum, diasNoMes) {
      Na Escala Base não entra: lá o horário não vem de dimensionamento
      nenhum, e uma coluna a mais só espremeria os dias. */
   const colHora = escalaEhCapacity();
+  const colGrupo = escalaEhCapacity() && escalaMostrarColunaGrupo();
+  /* O local de cada pessoa sai da posição que ela ocupa; a derivação
+     corre uma vez por desenho, não uma vez por linha. */
+  const setorDe = colGrupo ? escalaSetorPorMatricula(ano, mesNum, diasNoMes) : new Map();
   /* Não é coluna presa como matrícula e nome: presa teria de carregar um
      left fixo, e ela vem depois da função, que não é presa — ficaria
      flutuando por cima da vizinha ao rolar. */
   const cHora = (conteudo, extra) =>
     colHora ? `<td class="horario${extra || ''}" style="border:${BORDA}">${conteudo}</td>` : '';
+  const cGrupo = (conteudo, extra) =>
+    colGrupo ? `<td class="grupo-dim${extra || ''}" style="border:${BORDA}" title="${escalaEscapeAttr(conteudo || '')}">${escalaEscapeAttr(conteudo || '')}</td>` : '';
 
-  let html = convite + `<table class="escala-enx${colHora ? ' tem-hora' : ''}" style="--enx-dias:${diasNoMes}">
+  let html = convite + `<table class="escala-enx${colHora ? ' tem-hora' : ''}${colGrupo ? ' tem-grupo' : ''}" style="--enx-dias:${diasNoMes}">
     <colgroup>
-      <col class="c-mat"><col class="c-nome"><col class="c-fn">${colHora ? '<col class="c-horario">' : ''}<col class="c-ch">
+      <col class="c-mat"><col class="c-nome"><col class="c-fn">${colGrupo ? '<col class="c-grupo">' : ''}${colHora ? '<col class="c-horario">' : ''}<col class="c-ch">
       ${'<col class="c-dia">'.repeat(diasNoMes)}
       <col class="c-sel"><col class="c-sel"><col class="c-folgas"><col class="c-hora"><col class="c-hora">
     </colgroup>
@@ -3390,6 +3482,7 @@ function escalaGradeEnxutaHTML(ano, mesNum, diasNoMes) {
       <th class="escala-enx-fix col-mat">Matrícula</th>
       <th class="escala-enx-fix col-nome">Nome</th>
       <th>Função</th>
+      ${colGrupo ? '<th title="Local que o dimensionamento pede para esta posição — triagem, interline, TPS3…">Grupo</th>' : ''}
       ${colHora ? '<th class="n" title="Horário que o dimensionamento pede para esta posição">Horário</th>' : ''}
       <th class="n">CH</th>`;
   for (let d = 1; d <= diasNoMes; d++) {
@@ -3507,6 +3600,7 @@ function escalaGradeEnxutaHTML(ano, mesNum, diasNoMes) {
         <td class="escala-enx-fix col-mat" style="border:${BORDA}"></td>
         <td class="escala-enx-fix col-nome rot" style="border:${BORDA}">Trabalhando por dia</td>
         <td class="fn" style="border:${BORDA}"></td>
+        ${cGrupo('')}
         ${cHora('')}
         <td class="n ch" style="border:${BORDA}">${total}</td>
         ${celulas}
@@ -3540,6 +3634,7 @@ function escalaGradeEnxutaHTML(ano, mesNum, diasNoMes) {
           onblur="escalaVagaCommit(this)"></span></td>
         <td class="escala-enx-fix col-nome nome vazia" style="border:${BORDA}">— posição sem colaborador —</td>
         <td class="fn" style="border:${BORDA}" title="${escalaEscapeAttr(v.funcao || grupo)}">${escalaEscapeAttr(v.funcao || grupo)}</td>
+        ${cGrupo(v.setor || '', ' dim')}
         ${cHora(`${escalaEscapeAttr(v.entrada || '--:--')}<span class="sep">–</span>${escalaEscapeAttr(v.saida || '--:--')}`, ' dim')}
         <td class="n ch" style="border:${BORDA}">${v.jornada ? v.jornada + 'H' : '—'}</td>
         ${(() => {
@@ -3605,6 +3700,7 @@ function escalaGradeEnxutaHTML(ano, mesNum, diasNoMes) {
           onblur="escalaMatCommit(this)">${escalaEscapeAttr(c.matricula)}</span></td>
         <td class="escala-enx-fix col-nome nome" style="border:${BORDA}" title="${escalaEscapeAttr(c.nome || '')}">${escalaEscapeAttr(c.nome || '')}</td>
         <td class="fn" style="border:${BORDA}" title="${escalaEscapeAttr(funcao)}">${escalaEscapeAttr(funcao)}</td>
+        ${cGrupo(setorDe.get(c.matricula) || '')}
         ${cHora(
           entrada || saida
             ? `${escalaEscapeAttr(entrada || '--:--')}<span class="sep">–</span>${escalaEscapeAttr(saida || '--:--')}`
@@ -9861,7 +9957,7 @@ async function escalaExportarParaPreencher() {
         pessoas.push({
           posicao: true,
           mat: c ? c.matricula : null,
-          funcao, entrada: h.entrada, saida: h.saida,
+          funcao, grupo: h.setor || '', entrada: h.entrada, saida: h.saida,
           /* A carga mensal que esta posição planeja. O dimensionamento
              guarda a jornada DIÁRIA ("6H"); a meta de folgas do mês sai
              da carga MENSAL, então a jornada é convertida pela mesma

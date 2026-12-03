@@ -114,8 +114,14 @@
        de datas (varre da coluna 3 em diante), então começar na 7 não
        muda nada para ele; e as colunas de apoio ele passou a procurar
        também à esquerda quando não as encontra depois do mês. */
-    const C_MAT = 1, C_NOME = 2, C_FUNCAO = 3, C_ENT = 4, C_SAI = 5, C_CH = 6;
-    const C0 = 7;                                 // dia 1º do mês da escala
+    /* GRUPO é o local que o dimensionamento pede para a posição —
+       TRIAGEM TÉRREO, TRIAGEM G7, INTERLINE, TPS3, OOG. No arquivo de
+       origem ele vem escrito ao lado de cada bloco de posições, e era a
+       única coluna daquele arquivo que não chegava à escala. Fica
+       colado na função porque as duas respondem à mesma pergunta: o
+       que a pessoa faz, e onde. */
+    const C_MAT = 1, C_NOME = 2, C_FUNCAO = 3, C_GRUPO = 4, C_ENT = 5, C_SAI = 6, C_CH = 7;
+    const C0 = 8;                                 // dia 1º do mês da escala
     const FIM_MES = C0 + D - 1;                   // último dia do mês
 
     /* O mês da escala, e só ele.
@@ -148,6 +154,7 @@
     set(LINHA_DATA, C_MAT, 'MATRÍCULA');
     set(LINHA_DATA, C_NOME, 'NOME');
     set(LINHA_DATA, C_FUNCAO, 'FUNÇÃO');
+    set(LINHA_DATA, C_GRUPO, 'GRUPO');
     set(LINHA_DATA, C_ENT, 'ENTRADA');
     set(LINHA_DATA, C_SAI, 'SAÍDA');
     set(LINHA_DATA, C_CH, 'CH');
@@ -363,6 +370,7 @@
         if (p.posicao) {
           if (p.mat) set(r, 1, typeof p.mat === 'number' ? p.mat : String(p.mat));
           if (p.funcao) set(r, C_FUNCAO, p.funcao);
+          if (p.grupo) set(r, C_GRUPO, p.grupo);
           const entP = fracao(p.entrada);
           if (entP !== null) set(r, C_ENT, entP);
           const saiP = fracao(p.saida);
@@ -383,6 +391,7 @@
         set(r, C_MAT, p.vaga ? String(p.mat) : Number(p.mat));
         set(r, C_NOME, p.nome);
         if (p.funcao) set(r, C_FUNCAO, p.funcao);
+        if (p.grupo) set(r, C_GRUPO, p.grupo);
         if (p.ch) set(r, C_CH, Number(p.ch));
         if (p.equipe) set(r, C_EQUIPE, p.equipe);
         const ent = fracao(p.entrada);
@@ -879,7 +888,10 @@
        monitor comum, deixando o resto para os dias. A de CONFERIR fica
        larga porque, quando tem texto, é um texto que precisa ser lido. */
     const cols = new Array(aba.ultimaColuna).fill(null).map(() => ({ wch: 4.5 }));
-    const larg = { 1: 11, 2: 28, 3: 20, 4: 8, 5: 8, 6: 5 };
+    /* 26 para o GRUPO porque "TRIAGEM - DESEMBARQUE CMP" tem 25
+       caracteres: um a menos e o nome do local sai cortado justamente
+       nos que precisam ser distinguidos entre si. */
+    const larg = { 1: 11, 2: 28, 3: 20, 4: 26, 5: 8, 6: 8, 7: 5 };
     for (const [c, w] of Object.entries(larg)) cols[Number(c) - 1] = { wch: w };
     cols[aba.L] = { wch: 10 };            // FOLGA AGRUPADA
     cols[aba.L + 1] = { wch: 8 };         // EQUIPE
@@ -889,7 +901,7 @@
     /* Congela as seis colunas de identidade e as quatro linhas de
        cabeçalho: rolar o mês até o dia 31 sem perder de vista de quem é
        a linha é o que faz a diferença entre conferir e adivinhar. */
-    ws['!freeze'] = { xSplit: 6, ySplit: 4 };
+    ws['!freeze'] = { xSplit: 7, ySplit: 4 };
     /* As cores viajam presas à folha porque é o gravador, lá no fim,
        que sabe escrevê-las: o SheetJS não emite formatação
        condicional nenhuma. */
@@ -1025,9 +1037,10 @@
     }
   }
 
-  /* Primeira célula que rola: as seis colunas de identidade e as quatro
-     linhas de cabeçalho ficam presas. */
-  const CANTO_CONGELADO = 'G5';
+  /* Primeira célula que rola: as SETE colunas de identidade (matrícula,
+     nome, função, grupo, entrada, saída, CH) e as quatro linhas de
+     cabeçalho ficam presas. */
+  const CANTO_CONGELADO = 'H5';
 
   /* O que cada aba de escala quer pintar, no formato que o gravador
      entende. Fica separado de `gravar` porque os testes e os scripts

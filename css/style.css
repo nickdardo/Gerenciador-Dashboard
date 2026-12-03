@@ -3862,6 +3862,7 @@ body.escala-modo-grade .escala-fill { margin-top: 0; }
   --enx-mat: 92px;  --enx-nome: 196px; --enx-fn: 136px; --enx-ch: 46px;
   --enx-sel: 46px;  --enx-folgas: 60px; --enx-hora: 64px;
   --enx-horario: 106px;
+  --enx-grupo: 150px;
   --enx-dia-min: 26px;
 }
 #escala-grade-wrap table.escala-enx {
@@ -3881,6 +3882,13 @@ body.escala-modo-grade .escala-fill { margin-top: 0; }
   min-width: calc(var(--enx-mat) + var(--enx-nome) + var(--enx-fn) + var(--enx-ch)
     + var(--enx-horario) + (var(--enx-sel) * 2) + var(--enx-folgas) + (var(--enx-hora) * 2)
     + (var(--enx-dias, 30) * var(--enx-dia-min)));
+}
+/* E com a coluna Grupo, mais 150px — pelo mesmo motivo: largura mínima
+   que não a conte faz os dias encolherem abaixo do legível. */
+#escala-grade-wrap table.escala-enx.tem-hora.tem-grupo {
+  min-width: calc(var(--enx-mat) + var(--enx-nome) + var(--enx-fn) + var(--enx-ch)
+    + var(--enx-horario) + var(--enx-grupo) + (var(--enx-sel) * 2) + var(--enx-folgas)
+    + (var(--enx-hora) * 2) + (var(--enx-dias, 30) * var(--enx-dia-min)));
 }
 /* O horário é o dado que se compara contra o arquivo — monoespaçado e
    alinhado, para que uma coluna de horários possa ser lida de cima a
@@ -3906,6 +3914,17 @@ body.escala-modo-grade .escala-fill { margin-top: 0; }
 #escala-grade-wrap table.escala-enx .c-folgas { width: var(--enx-folgas); }
 #escala-grade-wrap table.escala-enx .c-hora   { width: var(--enx-hora); }
 #escala-grade-wrap table.escala-enx .c-horario { width: var(--enx-horario); }
+#escala-grade-wrap table.escala-enx .c-grupo { width: var(--enx-grupo); }
+/* O local do dimensionamento (TRIAGEM - G7, INTERLINE, TPS3). Texto
+   secundário e cortado com reticências: serve para localizar a pessoa,
+   não para ser lido inteiro em cada linha — o nome completo fica no
+   title. Na linha da posição vazia ele é o pedido do arquivo, então vem
+   em azul, como o horário ao lado. */
+#escala-grade-wrap table.escala-enx td.grupo-dim {
+  padding: 0 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  font-size: 11px; color: var(--text-secondary);
+}
+#escala-grade-wrap table.escala-enx td.grupo-dim.dim { color: var(--blue); font-weight: 600; }
 /* .c-dia fica sem largura de propósito: é ele que absorve a sobra. */
 #escala-grade-wrap table.escala-enx .col-mat  { left: 0; }
 #escala-grade-wrap table.escala-enx .col-nome { left: var(--enx-mat); }

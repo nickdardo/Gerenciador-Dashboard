@@ -1702,15 +1702,15 @@ function paginaDeTeste() {
            teria gravado ao salvar. */
         const ws = wb.Sheets['RAMPA-A'];
         const põe = (ref, v) => { ws[ref] = typeof v === 'number' ? { t: 'n', v } : { t: 's', v }; };
-        põe('A6', 1001); põe('B6', 'ANA PAULA SOUZA'); põe('F6', 180);
-        põe('G6', 'F'); põe('H6', 'F'); põe('I6', 'L');
-        põe('A7', 2002); põe('B7', 'NOVO COLABORADOR'); põe('F7', 180);
-        põe('G7', 'AF');
+        põe('A6', 1001); põe('B6', 'ANA PAULA SOUZA'); põe('G6', 180);
+        põe('H6', 'F'); põe('I6', 'F'); põe('J6', 'L');
+        põe('A7', 2002); põe('B7', 'NOVO COLABORADOR'); põe('G7', 180);
+        põe('H7', 'AF');
         /* E uma vaga em aberto: código no lugar da matrícula, que é
            como a operação marca posição a contratar. O motor a trata
            como gente para distribuir folga, mas ela não existe no
            cadastro e não pode virar linha de colaborador. */
-        põe('A8', 'C16'); põe('B8', 'VAGA EM ABERTO'); põe('G8', 'F');
+        põe('A8', 'C16'); põe('B8', 'VAGA EM ABERTO'); põe('H8', 'F');
         const bytes = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
 
         /* O painel tem outra pessoa na escala e um dia lançado nela: ela
@@ -1811,9 +1811,9 @@ function paginaDeTeste() {
            em caixa alta. */
         const ws = wb.Sheets['RAMPA-A'];
         const põe = (ref, v) => { ws[ref] = typeof v === 'number' ? { t: 'n', v } : { t: 's', v }; };
-        põe('B6', 'Ana  Paula Souza'); põe('G6', 'F'); põe('H6', 'F');
-        põe('B7', 'JOÃO PEREIRA');     põe('I7', 'F');
-        põe('B8', 'QUEM NAO EXISTE');  põe('J8', 'F');
+        põe('B6', 'Ana  Paula Souza'); põe('H6', 'F'); põe('I6', 'F');
+        põe('B7', 'JOÃO PEREIRA');     põe('J7', 'F');
+        põe('B8', 'QUEM NAO EXISTE');  põe('K8', 'F');
         const bytes = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
 
         window._escalaBase = 'GRU'; window._escalaMes = '2026-12';
@@ -2014,6 +2014,10 @@ function paginaDeTeste() {
         window.eoColabs = new Map(window._escalaColabs.map((c) => [c.matricula,
           { nome: c.nome, funcao: 'SUPERVISOR DE OPERAÇÕES', ch: 210, station: 'BEL' }]));
         window.escalaFuncaoGrupoDoColab = () => ({ label: 'Supervisores' });
+        /* Guarda a função de verdade antes de trocá-la por um molde:
+           a seção 8z11 precisa dela para provar que a malha agora
+           separa as posições por local. */
+        window.__malhaReal = window.__malhaReal || window.escalaMalhaDoDimensionamento;
         window.escalaMalhaDoDimensionamento = () => new Map([['Supervisores', new Map([
           ['k', { entrada: '00:00', saida: '07:00', jornada: 7, pedido: 6, funcao: 'SUPERVISOR OP.', funcoes: new Set(['SUPERVISOR OP.']) }],
         ])]]);
@@ -2175,6 +2179,80 @@ function paginaDeTeste() {
       ok(r.total === '3', `a faixa conta pessoa e posição: 1 + 2 = 3 (veio ${r.total})`);
       ok(r.dia1 === 3, `no dia 1 estão os três no posto (veio ${r.dia1})`);
       ok(r.dia2 === 2, `no dia 2, com a posição de folga, caem para dois (veio ${r.dia2})`);
+    }
+
+    sec('8z11. A coluna Grupo: o local que o dimensionamento pede');
+    {
+      /* O arquivo do dimensionamento não pede só função e horário:
+         pede LOCAL. "3 ASA de 6H na TRIAGEM TÉRREO, 2 no G7, 8 no
+         DESEMBARQUE G3" são quatro pedidos diferentes escritos lado a
+         lado, e era a única informação daquele arquivo que não chegava
+         à escala.
+
+         Duas coisas precisam ficar travadas aqui. A primeira é que o
+         local sobrevive à montagem da malha: a chave da posição passou
+         a incluí-lo, senão as 29 posições das 19:00 viram uma linha só
+         com o rótulo da primeira. A segunda é que a coluna some quando
+         se pede para ocultá-la — sem isso são 150px tomados de uma
+         grade que já disputa espaço com 31 colunas de dia. */
+      const r = await page.evaluate(() => {
+        window._escalaBase = 'BEL'; window._escalaMes = '2027-01';
+        window._escalaCenario = 'dimensionada';
+        window._escalaFeriados = new Map(); window.eoFeriasAll = [];
+        window._escalaDias = new Map();
+        window._escalaAgrupamento = 'funcao'; window._escalaGruposVisiveis = null;
+        window._escalaColabs = [
+          { matricula: '160590', nome: 'ALAN', entrada_manual: '19:00', saida_manual: '01:00' },
+          { matricula: '160980', nome: 'LAERCIO', entrada_manual: '19:00', saida_manual: '01:00' },
+          { matricula: '160224', nome: 'MAURO', entrada_manual: '19:00', saida_manual: '01:00' },
+        ];
+        window.eoColabs = new Map(window._escalaColabs.map((c) => [c.matricula,
+          { nome: c.nome, funcao: 'ASA', ch: 180, station: 'BEL' }]));
+        window.escalaFuncaoGrupoDoColab = () => ({ label: 'Auxiliar de Rampa' });
+        escalaLimparFiltroDia(true);
+
+        /* O mesmo que o print mostra: mesma função, mesmo horário,
+           locais diferentes. */
+        window._escalaPosicoesDim = [
+          { funcao: 'ASA', entrada: '19:00', saida: '01:00', carga: 6, qtd: 2, setor: 'TRIAGEM - TERREO' },
+          { funcao: 'ASA', entrada: '19:00', saida: '01:00', carga: 6, qtd: 1, setor: 'TRIAGEM - G7' },
+          { funcao: 'ASA', entrada: '19:00', saida: '01:00', carga: 6, qtd: 2, setor: 'INTERLINE' },
+        ];
+        window.escalaCarregarMapaDim = () => ({ ASA: 'Auxiliar de Rampa' });
+        window.escalaMalhaDoDimensionamento = window.__malhaReal;
+
+        const malha = escalaMalhaDoDimensionamento().get('Auxiliar de Rampa');
+        const locais = [...malha.values()].map((h) => `${h.setor}:${h.pedido}`);
+
+        escalaSetColunaGrupo('1');
+        const com = escalaGradeEnxutaHTML(2027, 1, 31);
+        escalaSetColunaGrupo('0');
+        const sem = escalaGradeEnxutaHTML(2027, 1, 31);
+        escalaSetColunaGrupo('1');
+
+        const setores = escalaSetorPorMatricula(2027, 1, 31);
+        return {
+          locais,
+          temCabecalho: /<th[^>]*>Grupo<\/th>/.test(com),
+          semCabecalho: /<th[^>]*>Grupo<\/th>/.test(sem),
+          celulas: (com.match(/grupo-dim/g) || []).length,
+          semCelulas: (sem.match(/grupo-dim/g) || []).length,
+          deCadaUm: [...setores.entries()].map(([m, s]) => `${m}=${s}`),
+          naTela: /TRIAGEM - TERREO/.test(com) && /INTERLINE/.test(com),
+        };
+      });
+
+      ok(r.locais.length === 3,
+        `os três locais continuam três posições distintas, não uma só (veio ${r.locais.length})`);
+      ok(r.locais.join(' · ') === 'TRIAGEM - TERREO:2 · TRIAGEM - G7:1 · INTERLINE:2',
+        `cada um com a quantidade que o arquivo pede (veio ${r.locais.join(' · ')})`);
+      ok(r.temCabecalho && !r.semCabecalho, 'a coluna Grupo aparece e some pelo controle da gaveta');
+      ok(r.celulas > 0 && r.semCelulas === 0, 'e as células vão junto, sem deixar coluna órfã');
+      ok(r.naTela, 'os locais do arquivo aparecem na tela');
+      /* Duas pessoas no primeiro local, uma no segundo: é a ordem em
+         que o arquivo lista as posições, e é o que a alocação decidiu. */
+      ok(r.deCadaUm.join(' · ') === '160590=TRIAGEM - TERREO · 160980=TRIAGEM - TERREO · 160224=TRIAGEM - G7',
+        `cada pessoa recebe o local da posição que ocupa (veio ${r.deCadaUm.join(' · ')})`);
     }
 
     sec('9. Nenhum erro de script');

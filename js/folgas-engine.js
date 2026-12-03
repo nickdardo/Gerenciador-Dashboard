@@ -462,8 +462,15 @@
                matrícula num leitor que não recalculou a fórmula);
              • texto na A com a B vazia → título de grupo, que é
                exatamente como o painel os escreve. */
+        /* A detecção é pela FORMA do bloco de identidade, não pela
+           coluna exata: MATRÍCULA e NOME nas duas primeiras, CH na
+           última antes dos dias, e o dia 1º logo depois. Assim ela
+           sobrevive a uma coluna nova — GRUPO entrou entre FUNÇÃO e
+           ENTRADA, empurrando CH de 6 para 7 e o dia 1º de 7 para 8 —
+           sem deixar de reconhecer os arquivos do layout anterior, que
+           podem estar preenchidos e esperando para ser importados. */
         const modeloPainel = norm(get(dr.r, 1)) === 'MATRICULA' && norm(get(dr.r, 2)) === 'NOME'
-          && norm(get(dr.r, 6)) === 'CH' && firstCur === 7;
+          && firstCur >= 5 && firstCur <= 10 && norm(get(dr.r, firstCur - 1)) === 'CH';
 
         const title = String(get(hdr, 2) ?? get(hdr, 1) ?? sh.name).trim() || sh.name;
         const block = { title, headerRow: hdr, dateRow: dr.r, cur, prevCols, prevDates, groups: [] };
