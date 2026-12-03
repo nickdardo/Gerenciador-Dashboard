@@ -554,7 +554,7 @@ function folgasMontar() {
         html += `<th class="st" title="Folgas que contam / necessárias">Folgas</th><th class="st sm" title="Domingos de folga — o certo é exatamente 1 por mês">Dom</th><th class="st sm" title="Folga agrupada">FA</th><th class="st sm" title="Maior sequência trabalhada (o FA não quebra a sequência)">Seq</th><th class="st status">Situação</th></tr></thead><tbody>`;
         g.emps.forEach((e, ei) => {
           const key = `${S.tab}|${bi}|${gi}|${ei}`;
-          html += `<tr class="${e.gold ? 'gold' : ''}" id="r-${esc(key.replace(/\|/g, '-'))}"><td class="mat">${e.mat}</td>
+          html += `<tr class="${e.gold ? 'gold' : ''}" id="r-${esc(key.replace(/\|/g, '-'))}"><td class="mat">${e.mat ?? ''}</td>
             <td class="nm"><button type="button" class="nm-btn" data-gold="${key}" title="${e.gold ? 'Dourado (tem FA) — clique para desmarcar' : 'Clique para marcar como dourado (FA)'}">
             <svg class="star" viewBox="0 0 24 24" fill="currentColor"><path d="m12 2 3 7 7 .6-5.3 4.7 1.6 7.2L12 17.8 5.7 21.5l1.6-7.2L2 9.6 9 9z"/></svg><span>${esc(e.name)}</span></button>
             ${e.entrada ? `<span class="hr">${e.entrada}–${e.saida}${e.ch ? ' · ' + e.ch + 'h' : ''}</span>` : ''}</td>`;
@@ -618,9 +618,10 @@ function folgasMontar() {
        nenhuma folga está certa enquanto a leitura do arquivo estiver
        errada. */
     const DITO = {
-      'sem-nome': ['Matrícula sem nome', 'O painel não lê esta linha como pessoa: ela fecha o grupo e joga quem vem abaixo para um grupo novo, com o nome da aba. Confira a matrícula na aba BD.'],
-      'matricula-texto': ['Matrícula gravada como texto', 'O painel lê esta linha como TÍTULO DE GRUPO, e a pessoa some da escala. Na planilha, apague e digite o número de novo, sem zeros à esquerda e sem apóstrofo.'],
+      'sem-nome': ['Matrícula sem nome', 'Quase sempre é matrícula que não está na aba BD — confira. No arquivo gerado pelo painel a linha ainda entra na escala, sem nome; numa escala de outro formato ela fecha o grupo e joga quem vem abaixo para um grupo novo, com o nome da aba.'],
+      'matricula-texto': ['Matrícula gravada como texto', 'A fórmula do nome pode não encontrar a pessoa assim. No arquivo gerado pelo painel a linha ainda é lida como gente; numa escala de outro formato ela vira TÍTULO DE GRUPO e a pessoa some. Apague e digite o número de novo, sem zeros à esquerda e sem apóstrofo.'],
       'entrada-texto': ['Entrada gravada como texto', 'Na planilha aparece o horário; o painel lê a pessoa sem horário nenhum. Formate a célula como Hora e digite de novo.'],
+      'sem-matricula': ['Nome sem matrícula', 'A pessoa entra na escala e recebe folga normalmente, mas sem matrícula o painel não consegue ligá-la ao cadastro — na importação para a escala online ela é procurada pelo nome. Digitar a matrícula na coluna A resolve de vez.'],
     };
     const est = m.estrutura || [];
     const porTipo = new Map();

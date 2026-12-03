@@ -669,6 +669,7 @@ function escalaSelecionarDia(dia, elCel) {
 function escalaSetBase(base) {
   window._escalaBase = base;
   window._escalaDiaSelecionado = 1;
+  escalaLimparFiltroDia(true);
   escalaSalvarUltimaTela(base, window._escalaMes);
   escalaRenderGrade(document.getElementById('page-content'));
 }
@@ -676,6 +677,10 @@ function escalaSetBase(base) {
 function escalaSetMes(mes) {
   window._escalaMes = mes;
   window._escalaDiaSelecionado = 1;
+  /* O filtro de dia morre na troca de mês: "dia 31" guardado de janeiro
+     não quer dizer nada em fevereiro, e um filtro herdado esconde gente
+     numa tela que a pessoa acabou de abrir. */
+  escalaLimparFiltroDia(true);
   escalaSalvarUltimaTela(window._escalaBase, mes);
   escalaRenderGrade(document.getElementById('page-content'));
 }
@@ -1189,6 +1194,7 @@ function escalaGradeRenderShell(el, ano, mesNum, diasNoMes) {
             ${ESCALA_FILTROS_SITUACAO.map(f => `<option value="${f.valor}" ${(window._escalaFiltroSituacao||'todos')===f.valor?'selected':''}>${f.label}</option>`).join('')}
           </select>
         </div>
+        ${escalaFiltroDiaHTML(ano, mesNum, diasNoMes)}
         <div>
           <label style="font-size:10.5px;color:var(--text-muted);display:block;margin-bottom:3px">Piso de cobertura</label>
           <select class="adh-month-select" onchange="escalaSetFatorPiso(this.value)"
@@ -1384,6 +1390,17 @@ const ESCALA_DIAS_SEMANA = ['dom','seg','ter','qua','qui','sex','sáb'];
 // texto — "0160590" e "160590" são a mesma pessoa e precisam bater.
 function escalaNormMatricula(v) {
   return String(v ?? '').trim().replace(/^0+/, '');
+}
+
+/* Normaliza nome de pessoa para comparar com o cadastro: maiúsculas,
+   sem acento e sem espaço repetido. "José  da Silva" digitado na
+   planilha e "JOSE DA SILVA" no cadastro são a mesma pessoa, e é por
+   essa comparação que a importação do Excel descobre a matrícula de
+   quem foi escrito só pelo nome. */
+function escalaNormNomePessoa(v) {
+  return String(v ?? '').trim().toUpperCase()
+    .normalize('NFD').replace(/[̀-ͯ]/g, '')
+    .replace(/\s+/g, ' ');
 }
 
 // Normaliza data pra 'YYYY-MM-DD'. A coluna pode vir como date puro
@@ -1834,6 +1851,14 @@ function escalaChipsFiltros() {
   if (sit !== 'todos') {
     const f = ESCALA_FILTROS_SITUACAO.find((x) => x.valor === sit);
     if (f) add(f.label, 'Situação');
+  }
+
+  /* O filtro de dia esconde a maior parte da escala, e é o mais fácil
+     de esquecer ligado: o chip é o que diz, de relance, que a tela não
+     está mostrando todo mundo. */
+  if (typeof escalaFiltroDiaAtivo === 'function' && escalaFiltroDiaAtivo()) {
+    const f = escalaFiltroDia();
+    add(`Dia ${f.dia} · ${f.modo === 'folga' ? 'de folga' : 'trabalhando'}`, 'Filtrar por dia');
   }
 
   const piso = typeof escalaFatorPiso === 'function' ? escalaFatorPiso() : 0.85;
@@ -3015,7 +3040,12 @@ function escalaColabsOrdenados(ano, mesNum, diasNoMes) {
         || String(a.nome || '').localeCompare(String(b.nome || ''), 'pt-BR');
     });
   }
-  return escalaAplicarFiltroSituacao(lista, ano, mesNum, diasNoMes);
+  /* O filtro de dia entra DEPOIS do de situação e antes do agrupamento,
+     pelo mesmo motivo que o outro: os sub-blocos e as contagens por dia
+     têm de refletir quem sobrou, em vez de mostrar faixa de turno com
+     gente que o filtro tirou. */
+  return escalaAplicarFiltroDia(
+    escalaAplicarFiltroSituacao(lista, ano, mesNum, diasNoMes), ano, mesNum, diasNoMes);
 }
 
 /* ══════════════════════════════════════════════════════
@@ -3252,10 +3282,18 @@ function escalaGradeEnxutaHTML(ano, mesNum, diasNoMes) {
      faixa. Construído só a partir dos colaboradores, ele sumiria da tela
      inteira — e some justamente o caso mais grave, o do grupo sem
      ninguém contratado. */
-  if (escalaEhCapacity()) {
+  if (escalaEhCapacity() && !escalaFiltroDiaAtivo()) {
     for (const [g] of escalaMalhaDoDimensionamento()) {
       if (!porGrupo.has(g) && (!visiveis || !visiveis.size || visiveis.has(g))) porGrupo.set(g, []);
     }
+  }
+  /* Com o filtro de dia ligado, grupo sem ninguém é só uma faixa vazia:
+     a pergunta é "quem", e um cabeçalho sem linhas abaixo parece
+     carregamento pela metade. Fora do filtro ele fica, porque ali o
+     grupo vazio é a informação (posição que o dimensionamento pede e
+     ninguém cobre). */
+  if (escalaFiltroDiaAtivo()) {
+    for (const [g, lista] of [...porGrupo]) if (!lista.length) porGrupo.delete(g);
   }
 
   const ORDEM_TURNO = ['Turno Alpha', 'Turno Bravo', 'Turno Charlie', 'Turno Delta', '—'];
@@ -3270,7 +3308,15 @@ function escalaGradeEnxutaHTML(ano, mesNum, diasNoMes) {
   porGrupo.clear();
   ordenados.forEach(([g, lista]) => porGrupo.set(g, lista));
 
-  if (!porGrupo.size) {
+  if (!porGrupo.size || (escalaFiltroDiaAtivo() && !colabs.length)) {
+    const f = escalaFiltroDia();
+    if (escalaFiltroDiaAtivo()) {
+      return `<div class="escala-enx-vazia">
+        <p>Ninguém ${f.modo === 'folga' ? 'de folga' : 'trabalhando'} no dia ${f.dia}.</p>
+        <p class="sub">Troque o dia, use o outro botão ou volte para <b>Todos os dias</b>
+          em <b>Filtrar por dia</b>, nas ferramentas da escala.</p>
+      </div>`;
+    }
     return `<div class="escala-enx-vazia">
       <p>Nenhum colaborador no filtro atual.</p>
       <p class="sub">Ajuste <b>Mostrar grupos</b> ou <b>Situação</b> nas ferramentas da escala.</p>
@@ -3352,7 +3398,11 @@ function escalaGradeEnxutaHTML(ano, mesNum, diasNoMes) {
        dois lado a lado, a diferença é lida de relance, sem contar no
        Excel. Quando divergem, o número de pessoas fica em destaque. */
     const ped = capacity ? escalaPedidosDoGrupo(grupo) : { total: 0, extra: 0, dim: 0 };
-    const vazias = capacity ? escalaVagasVaziasDoGrupo(grupo, gente, ano, mesNum, diasNoMes) : [];
+    /* Com o filtro de dia ligado, a pergunta é sobre PESSOAS num dia:
+       posição vaga não trabalha nem folga, e listá-la ali só engana a
+       contagem de quem o supervisor está procurando. */
+    const vazias = capacity && !escalaFiltroDiaAtivo()
+      ? escalaVagasVaziasDoGrupo(grupo, gente, ano, mesNum, diasNoMes) : [];
     const disp = capacity && ped.total ? escalaDisponiveisDoGrupo(grupo).length : 0;
     const g1 = escalaEscapeAttr(grupo).replace(/'/g, "\\'");
 
@@ -7318,6 +7368,154 @@ function escalaAplicarFiltroSituacao(colabs, ano, mesNum, diasNoMes) {
   }
 }
 
+/* ══════════════════════════════════════════════════════
+   FILTRO POR DIA — quem trabalha e quem folga numa data
+
+   A escala pronta responde bem à pergunta do mês: cada linha é uma
+   pessoa, cada coluna um dia. A pergunta do DIA — "quem está de folga
+   na sexta?", "quem vai estar no posto no dia 25?" — exige ler uma
+   coluna inteira de cima a baixo, pulando as linhas de resumo, em 31
+   colunas de 26px. É a pergunta que o supervisor faz todo dia, e era a
+   mais difícil de responder nesta tela.
+
+   Aqui ela vira uma escolha e um clique: o dia no seletor, e então
+   TRABALHANDO ou FOLGA. A lista abaixo passa a ser só quem se encaixa.
+
+   Duas decisões que valem registro:
+
+   — O critério de "trabalhando" é o MESMO da contagem que já existe na
+     grade (ESCALA_STATUS_AUSENTE): quem não tem marcação de ausência
+     naquele dia. Se fosse outro, a lista filtrada e o número no rodapé
+     do grupo discordariam, e não haveria como saber qual está certo.
+
+   — O filtro não sobrevive a recarregar a página nem à troca de mês.
+     Filtro que volta sozinho esconde gente de quem não pediu, e numa
+     escala isso é pessoa esquecida.
+   ══════════════════════════════════════════════════════ */
+
+function escalaFiltroDia() {
+  if (!window._escalaFiltroDia) window._escalaFiltroDia = { dia: null, modo: null };
+  return window._escalaFiltroDia;
+}
+
+function escalaFiltroDiaAtivo() {
+  const f = escalaFiltroDia();
+  return !!(f.dia && f.modo);
+}
+
+/* Trabalhando é o complemento de ausente, e ausente é o que a legenda
+   da escala define — férias, folga, curso, afastamento, compensação. */
+function escalaEstadoNoDia(c, dia, ano, mesNum, diasNoMes) {
+  const conteudo = escalaConteudoDoMes(c, ano, mesNum, diasNoMes);
+  const item = conteudo[dia - 1];
+  const st = (item && item.status) || '';
+  if (st === 'F' || st === 'FA') return 'folga';
+  return ESCALA_STATUS_AUSENTE.has(st) ? 'ausente' : 'trabalhando';
+}
+
+function escalaAplicarFiltroDia(colabs, ano, mesNum, diasNoMes) {
+  const f = escalaFiltroDia();
+  if (!f.dia || !f.modo || f.dia > diasNoMes) return colabs;
+  return colabs.filter((c) => escalaEstadoNoDia(c, f.dia, ano, mesNum, diasNoMes) === f.modo);
+}
+
+function escalaSetFiltroDiaDia(valor) {
+  const f = escalaFiltroDia();
+  f.dia = Number(valor) || null;
+  if (!f.dia) f.modo = null;
+  escalaGradeAtualiza();
+  escalaPintarFiltroDia();
+  if (f.modo) escalaAvisarFiltroDia();
+  else escalaMsg(f.dia ? `Dia ${f.dia} escolhido — clique em Trabalhando ou Folga para filtrar.` : '');
+}
+
+function escalaSetFiltroDiaModo(modo) {
+  const f = escalaFiltroDia();
+  if (!f.dia) { escalaMsg('Escolha o dia antes — o filtro é sempre de um dia só.', true); return; }
+  /* Clicar de novo no botão aceso desliga o filtro: é o caminho de
+     volta mais curto, e sem ele a pessoa precisa procurar onde desfaz. */
+  f.modo = f.modo === modo ? null : modo;
+  escalaGradeAtualiza();
+  escalaPintarFiltroDia();
+  if (f.modo) escalaAvisarFiltroDia();
+  else escalaMsg('Filtro por dia desligado — a escala inteira voltou.');
+}
+
+function escalaLimparFiltroDia(semRedesenhar) {
+  window._escalaFiltroDia = { dia: null, modo: null };
+  if (semRedesenhar) return;
+  escalaGradeAtualiza();
+  escalaPintarFiltroDia();
+  escalaMsg('Filtro por dia desligado — a escala inteira voltou.');
+}
+
+/* Quantos ficaram, e quantos estão do outro lado. O segundo número é o
+   que dá sentido ao primeiro: "7 de folga" não diz nada sozinho; "7 de
+   folga e 23 no posto" é a leitura do dia. */
+function escalaAvisarFiltroDia() {
+  const f = escalaFiltroDia();
+  if (!f.dia || !f.modo || !window._escalaMes) return;
+  const [ano, mesNum] = String(window._escalaMes).split('-').map(Number);
+  const D = new Date(ano, mesNum, 0).getDate();
+  let trabalhando = 0, folga = 0, ausentes = 0;
+  for (const c of (window._escalaColabs || [])) {
+    const e = escalaEstadoNoDia(c, f.dia, ano, mesNum, D);
+    if (e === 'folga') folga++; else if (e === 'trabalhando') trabalhando++; else ausentes++;
+  }
+  const diaSemana = ['domingo', 'segunda', 'terça', 'quarta', 'quinta', 'sexta', 'sábado'][new Date(ano, mesNum - 1, f.dia).getDay()];
+  const quantos = f.modo === 'folga' ? folga : trabalhando;
+  escalaMsg(`Dia ${f.dia} (${diaSemana}) · ${f.modo === 'folga' ? 'de folga' : 'trabalhando'}: ${quantos} colaborador(es).`
+    + ` No dia: ${trabalhando} no posto, ${folga} de folga`
+    + (ausentes ? `, ${ausentes} em férias, curso ou afastamento` : '') + '.', quantos === 0);
+}
+
+/* O seletor e os dois botões. Ficam junto dos outros filtros da gaveta
+   de ferramentas: filtro que mora longe dos outros é filtro que a
+   pessoa esquece que ligou. */
+function escalaFiltroDiaHTML(ano, mesNum, diasNoMes) {
+  const f = escalaFiltroDia();
+  const DOW = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb'];
+  const dias = [];
+  for (let d = 1; d <= diasNoMes; d++) {
+    dias.push(`<option value="${d}" ${f.dia === d ? 'selected' : ''}>${d} · ${DOW[new Date(ano, mesNum - 1, d).getDay()]}</option>`);
+  }
+  const btn = (modo, rotulo) => `<button type="button" data-modo="${modo}"
+    class="escala-dia-btn${f.modo === modo ? ' ativo' : ''}"
+    onclick="escalaSetFiltroDiaModo('${modo}')"
+    ${f.dia ? '' : 'disabled title="Escolha o dia primeiro"'}>${rotulo}</button>`;
+  return `<div class="escala-dia-filtro">
+      <label style="font-size:10.5px;color:var(--text-muted);display:block;margin-bottom:3px">Filtrar por dia</label>
+      <div class="escala-dia-linha">
+        <select class="adh-month-select escala-dia-select" onchange="escalaSetFiltroDiaDia(this.value)"
+          title="Escolha um dia do mês e veja só quem trabalha ou só quem folga nele">
+          <option value="">Todos os dias</option>
+          ${dias.join('')}
+        </select>
+        ${btn('trabalhando', 'Trabalhando')}${btn('folga', 'Folga')}
+      </div>
+    </div>`;
+}
+
+/* Os botões precisam acender sozinhos.
+
+   A grade se redesenha a cada mudança, mas a gaveta de ferramentas
+   não — ela é montada uma vez e fica aberta. Sem isto, clicar em FOLGA
+   filtrava a escala e o botão continuava apagado: a pessoa clica de
+   novo, desliga o filtro sem querer, e conclui que o controle não
+   funciona. */
+function escalaPintarFiltroDia() {
+  const box = document.querySelector('.escala-dia-filtro');
+  if (!box) return;
+  const f = escalaFiltroDia();
+  const sel = box.querySelector('select');
+  if (sel) sel.value = f.dia ? String(f.dia) : '';
+  box.querySelectorAll('.escala-dia-btn').forEach((b) => {
+    b.classList.toggle('ativo', !!f.modo && b.dataset.modo === f.modo);
+    b.disabled = !f.dia;
+    if (!f.dia) b.title = 'Escolha o dia primeiro'; else b.removeAttribute('title');
+  });
+}
+
 function escalaSetFiltroSituacao(valor) {
   window._escalaFiltroSituacao = valor || 'todos';
   try { localStorage.setItem('gde_escala_filtro_situacao', window._escalaFiltroSituacao); } catch (_) {}
@@ -9401,7 +9599,11 @@ async function escalaAplicarPreenchida(bytes) {
     model = E.buildModel(wb);
   } catch (err) {
     escalaGradeAtualiza();
-    const diag = (err.diagnostico || []).map((d) => `   ${d.aba}: ${d.motivo}`).join('\n');
+    /* A dica vinha junto do motor e era jogada fora na hora de montar a
+       mensagem: ficava "não achei ninguém" sem dizer o que procurar.
+       Ela é a metade acionável do diagnóstico. */
+    const diag = (err.diagnostico || [])
+      .map((d) => `   ${d.aba}: ${d.motivo}${d.dica ? ' ' + d.dica : ''}`).join('\n');
     escalaMsg(`Não consegui ler a planilha: ${err.message}${diag ? '\n' + diag : ''}`, true);
     return;
   }
@@ -9424,16 +9626,79 @@ async function escalaAplicarPreenchida(bytes) {
      informou. */
   const celulasDaAba = new Map(wb.sheets.map((s) => [s.name, s.cells]));
 
+  /* O cadastro da base, para fechar o que a planilha deixou pela
+     metade.
+
+     Quem preenche o arquivo tem dois caminhos: digitar a matrícula, e o
+     nome vem por fórmula da aba BD; ou escrever o nome direto na coluna
+     do nome, que é o que a maioria faz — é a coluna que a pessoa está
+     lendo. O segundo caminho deixa a linha sem matrícula, e matrícula é
+     a chave de tudo no painel: sem ela não há colaborador, não há dia,
+     não há nada para gravar.
+
+     Então a matrícula é procurada pelo nome, aqui, contra o efetivo
+     ativo da base — o mesmo que a exportação usou para montar a BD. Quem
+     não for encontrado não entra, e a tela diz quem foi, com o nome
+     escrito e a linha: é um erro de digitação ou alguém que não está no
+     cadastro, e os dois se resolvem antes de importar, não depois. */
+  const porNomeCadastro = new Map();
+  const porMatCadastro = new Map();
+  const nomesAmbiguos = new Set();
+  if (typeof fgmEfetivoDaBase === 'function') {
+    try {
+      for (const p of (await fgmEfetivoDaBase(base)).pessoas || []) {
+        const n = escalaNormNomePessoa(p.nome);
+        porMatCadastro.set(escalaNormMatricula(p.mat), p);
+        if (!n) continue;
+        /* Dois homônimos no cadastro: não dá para escolher por nome, e
+           escolher errado troca a escala de duas pessoas. */
+        if (porNomeCadastro.has(n) && escalaNormMatricula(porNomeCadastro.get(n).mat) !== escalaNormMatricula(p.mat)) {
+          nomesAmbiguos.add(n);
+        } else porNomeCadastro.set(n, p);
+      }
+    } catch (e) {
+      /* Sem cadastro só entra quem tem matrícula digitada — que é o
+         comportamento antigo. Vale avisar: o resto vai ficar de fora. */
+      console.warn('[escala] não consegui buscar o efetivo da base na importação:', e);
+    }
+  }
+
   const doArquivo = new Map();      // matrícula -> { nome, turno, entrada, saida, funcao, dias }
   const semMatricula = [];
+  const semCadastro = [];
   const foraDaBD = [];
   for (const sh of model.sheets) {
     const cells = celulasDaAba.get(sh.name);
     for (const b of sh.blocks) for (const g of b.groups) for (const emp of g.emps) {
       if (emp.vaga) continue;                       // posição ainda em aberto: não é gente
-      const mat = escalaNormMatricula(emp.mat);
+      let mat = escalaNormMatricula(emp.mat);
+      let matGravada = String(emp.mat ?? '').trim();
+      let nome = String(emp.name || '').trim();
+
+      /* Nome escrito à mão, sem matrícula: o cadastro diz quem é. */
+      if (!mat && nome) {
+        const n = escalaNormNomePessoa(nome);
+        if (nomesAmbiguos.has(n)) {
+          semCadastro.push(`${nome} (${sh.name} linha ${emp.row}) — há mais de um com esse nome no cadastro`);
+          continue;
+        }
+        const achado = porNomeCadastro.get(n);
+        if (!achado) { semCadastro.push(`${nome} (${sh.name} linha ${emp.row})`); continue; }
+        mat = escalaNormMatricula(achado.mat);
+        matGravada = String(achado.mat).trim();
+        nome = String(achado.nome || nome).trim();
+      }
+
+      /* Matrícula digitada e nome em branco: ou o leitor não recalculou
+         a fórmula, ou a matrícula não está na BD. O cadastro resolve o
+         primeiro caso, que é o comum. */
+      if (mat && !nome) {
+        const achado = porMatCadastro.get(mat);
+        if (achado && achado.nome) nome = String(achado.nome).trim();
+      }
+
       if (!mat) continue;
-      if (!emp.name || !String(emp.name).trim()) { semMatricula.push(`${sh.name} linha ${emp.row}`); continue; }
+      if (!nome) { semMatricula.push(`${sh.name} linha ${emp.row}`); continue; }
       const dias = {};
       for (let d = 1; d <= D; d++) {
         const bruto = String(emp.fixed[d - 1] || '').trim().toUpperCase();
@@ -9444,7 +9709,7 @@ async function escalaAplicarPreenchida(bytes) {
       const anterior = doArquivo.get(mat);
       if (anterior) { foraDaBD.push(`${mat} aparece em ${anterior.turno} e em ${sh.name}`); continue; }
       doArquivo.set(mat, {
-        matricula: String(emp.mat).trim(), nome: String(emp.name).trim(), turno: sh.name,
+        matricula: matGravada, nome, turno: sh.name,
         entrada: emp.entrada || null, saida: emp.saida || null,
         funcao: cells ? String(cells.get('C' + emp.row) || '').trim() : '',
         ch: emp.ch || null, dias,
@@ -9488,6 +9753,16 @@ async function escalaAplicarPreenchida(bytes) {
   if (semMatricula.length) {
     resumo.push(``, `${semMatricula.length} linha(s) com matrícula e sem nome serão ignoradas:`,
       `   ${semMatricula.slice(0, 6).join(' · ')}${semMatricula.length > 6 ? ' …' : ''}`);
+  }
+  /* Quem foi escrito à mão e não existe no cadastro ativo da base. É a
+     lista que mais importa aqui: são pessoas que o gestor digitou e que
+     NÃO vão entrar — e sem o aviso, a escala viria calada com gente a
+     menos. */
+  if (semCadastro.length) {
+    resumo.push(``, `${semCadastro.length} nome(s) que não achei no cadastro ativo da base — ficam de fora:`,
+      ...semCadastro.slice(0, 8).map((x) => `   ${x}`),
+      ...(semCadastro.length > 8 ? [`   e mais ${semCadastro.length - 8}`] : []),
+      `Confira a grafia na aba BD da planilha, ou digite a matrícula na coluna A.`);
   }
   if (foraDaBD.length) {
     resumo.push(``, `${foraDaBD.length} matrícula(s) repetida(s) — vale a primeira:`,

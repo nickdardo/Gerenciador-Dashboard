@@ -4122,6 +4122,38 @@ body.escala-modo-grade .escala-fill { margin-top: 0; }
    igual deixa a pessoa em dúvida se o clique fez algo. */
 .escala-ferr-aplicar-ativo { box-shadow: 0 0 0 3px color-mix(in srgb, var(--blue, #00a0d2) 28%, transparent); }
 
+/* ── Filtrar por dia: o seletor e os dois botões ──────────────────────
+   Os botões ficam colados abaixo do seletor e dividem a largura dele:
+   são a continuação da mesma pergunta ("que dia?" / "quem?"), e
+   separá-los faria parecer que agem sobre a tela inteira. O aceso é
+   azul cheio, como o resto dos controles primários do painel — e é ele
+   que diz, sem texto, que a lista abaixo está filtrada. */
+/* Seletor e botões na MESMA linha, e não um sobre o outro: a fileira de
+   controles da gaveta é alinhada pela base, e um bloco mais alto que os
+   vizinhos empurra o próprio rótulo para cima, parecendo pertencer à
+   linha de cima. Lado a lado, "que dia / quem" também se lê como uma
+   pergunta só. */
+.escala-dia-linha { display: flex; gap: 6px; align-items: stretch; }
+.escala-dia-select { min-width: 126px; }
+.escala-dia-btn {
+  padding: 5px 10px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background .15s, color .15s, border-color .15s;
+}
+.escala-dia-btn:hover:not(:disabled) { color: var(--text-primary); border-color: var(--blue, #00a0d2); }
+.escala-dia-btn.ativo {
+  background: var(--blue, #00a0d2);
+  border-color: var(--blue, #00a0d2);
+  color: #0b0f1a;
+}
+.escala-dia-btn:disabled { opacity: .45; cursor: not-allowed; }
+
 /* ── Ações da escala: seção aberta, não dropdown ──────────────────────
    Eram 12 itens num <div> absoluto dentro do menu flutuante, que rola.
    Container com overflow recorta filho absoluto — o menu abria cortado e

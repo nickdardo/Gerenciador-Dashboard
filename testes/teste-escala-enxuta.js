@@ -1785,6 +1785,203 @@ function paginaDeTeste() {
         'o que estava lançado no painel e não está na planilha não é regravado');
     }
 
+    sec('8z6. Importar quem foi escrito só pelo NOME');
+    {
+      /* O caminho que o usuário de fato seguiu: exportou as posições,
+         preencheu as folgas e escreveu os nomes na coluna do nome, sem
+         digitar matrícula nenhuma. Matrícula é a chave de tudo no
+         painel — sem ela não há colaborador nem dia a gravar —, então a
+         importação vai buscá-la no cadastro ativo da base, pelo nome.
+
+         O que precisa ficar travado aqui é o contrário também: quem foi
+         digitado e NÃO existe no cadastro não entra calado. Uma pessoa
+         a menos numa escala importada é exatamente o erro que só
+         aparece no dia da operação. */
+      const r = await page.evaluate(async () => {
+        const FM = window.FolgaModelos;
+        const pos = (q) => Array.from({ length: q }, () => ({
+          posicao: true, mat: null, funcao: 'AUX RAMPA I', entrada: '05:00', saida: '11:00', chPlanejada: 180 }));
+        const wb = FM.construirLivre({ ano: 2026, mes0: 11, base: 'GRU', linhasFormula: 0,
+          efetivo: [{ mat: 1001, nome: 'ANA PAULA SOUZA', funcao: 'AUX RAMPA I', ch: 180, base: 'GRU' }],
+          abas: [{ nome: 'RAMPA-A', titulo: 'RAMPA-A', linhasFormula: 0,
+            grupos: [{ nome: 'AUX RAMPA I — 05:00 ÀS 11:00', pessoas: pos(3) }] }] });
+
+        /* Só nomes, nenhuma matrícula. O acento e o espaço duplo são de
+           propósito: quem digita escreve como fala, e o cadastro guarda
+           em caixa alta. */
+        const ws = wb.Sheets['RAMPA-A'];
+        const põe = (ref, v) => { ws[ref] = typeof v === 'number' ? { t: 'n', v } : { t: 's', v }; };
+        põe('B6', 'Ana  Paula Souza'); põe('G6', 'F'); põe('H6', 'F');
+        põe('B7', 'JOÃO PEREIRA');     põe('I7', 'F');
+        põe('B8', 'QUEM NAO EXISTE');  põe('J8', 'F');
+        const bytes = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+
+        window._escalaBase = 'GRU'; window._escalaMes = '2026-12';
+        window._escalaCenario = 'dimensionada';
+        window._escalaColabs = []; window._escalaDias = new Map();
+        window.fgmEfetivoDaBase = async () => ({ pessoas: [
+          { mat: '1001', nome: 'ANA PAULA SOUZA', funcao: 'AUX RAMPA I', ch: 180 },
+          { mat: '2002', nome: 'João Pereira',    funcao: 'AUX RAMPA I', ch: 180 },
+        ] });
+
+        const gravou = { colab: [], diaUp: [] };
+        const origDb = window.db;
+        window.db = { from(t) {
+          const api = {
+            select: () => api, order: () => api, in: () => api, eq: () => api,
+            upsert(linhas) { gravou[t === 'escala_dia' ? 'diaUp' : 'colab'].push(...linhas); return Promise.resolve({ error: null }); },
+            delete: () => api, range: () => Promise.resolve({ data: [], error: null }),
+            then: (f) => Promise.resolve({ data: [], error: null }).then(f),
+          };
+          return api;
+        } };
+        const origConfirm = window.confirm, origFetch = window.escalaFetchColaboradores;
+        let aviso = '';
+        window.confirm = (t) => { aviso = t; return true; };
+        window.escalaFetchColaboradores = async () => window._escalaColabs;
+        const msgs = []; const origMsg = window.escalaMsg;
+        window.escalaMsg = (t) => msgs.push(String(t));
+        try { await escalaAplicarPreenchida(new Uint8Array(bytes)); }
+        finally {
+          window.db = origDb; window.confirm = origConfirm; window.escalaMsg = origMsg;
+          window.escalaFetchColaboradores = origFetch;
+        }
+        return { aviso, msgs, gravou };
+      });
+
+      ok(/2 pessoa\(s\) na planilha/.test(r.aviso),
+        'os nomes digitados viram gente, mesmo sem matrícula nenhuma na planilha');
+      const porNome = new Map((r.gravou.colab || []).map((c) => [c.nome, c]));
+      ok(porNome.has('ANA PAULA SOUZA'),
+        'o nome com espaço duplo encontra a pessoa no cadastro');
+      ok((porNome.get('ANA PAULA SOUZA') || {}).matricula === '1001',
+        'e entra com a matrícula do cadastro, que é a chave de tudo no painel');
+      ok(porNome.has('João Pereira'),
+        'o acento também não atrapalha — e vale a grafia do cadastro');
+      ok((porNome.get('João Pereira') || {}).matricula === '2002', 'com a matrícula certa');
+
+      /* O aviso antes de gravar é a defesa de quem errou a grafia. */
+      ok(/QUEM NAO EXISTE/.test(r.aviso),
+        'quem não está no cadastro é nomeado na confirmação, antes de gravar');
+      ok(/n(ã|a)o achei no cadastro/i.test(r.aviso), 'dizendo por que ficou de fora');
+      ok(!(r.gravou.colab || []).some((c) => /QUEM NAO EXISTE/.test(String(c.nome))),
+        'e não entra na escala — sem matrícula não há o que gravar');
+
+      const dias = r.gravou.diaUp || [];
+      ok(dias.some((d) => d.matricula === '1001' && d.dia === 1 && d.status === 'F')
+        && dias.some((d) => d.matricula === '1001' && d.dia === 2 && d.status === 'F'),
+        'as folgas preenchidas no Excel vão para o mês de quem foi achado');
+      ok(dias.some((d) => d.matricula === '2002' && d.dia === 3 && d.status === 'F'),
+        'inclusive de quem entrou agora na escala');
+      ok(!dias.some((d) => d.dia === 4), 'e nenhum dia de quem ficou de fora é gravado');
+    }
+
+    sec('8z7. Filtrar por dia: quem trabalha e quem folga numa data');
+    {
+      /* A escala responde bem à pergunta do mês e mal à pergunta do
+         dia. "Quem está de folga no dia 25?" obriga a ler uma coluna de
+         26px de cima a baixo, pulando as linhas de resumo — e é a
+         pergunta que o supervisor faz todo dia.
+
+         O que precisa ficar travado: o filtro mostra exatamente quem
+         está naquele estado, não mostra ninguém a mais, e o critério de
+         "trabalhando" é o mesmo da contagem que já aparece na grade —
+         férias, curso e afastamento NÃO são trabalho. */
+      const r = await page.evaluate(() => {
+        window._escalaBase = 'GRU'; window._escalaMes = '2026-12';
+        window._escalaCenario = 'planejada';           // sem malha: grade de pessoas
+        window._escalaGruposVisiveis = null; window._escalaFiltroSituacao = 'todos';
+        window._escalaFeriados = new Map();
+        window.eoColabs = new Map(); window.eoFeriasAll = [];
+        window._escalaColabs = [
+          { matricula: '1001', nome: 'QUEM FOLGA' },
+          { matricula: '1002', nome: 'QUEM TRABALHA' },
+          { matricula: '1003', nome: 'QUEM ESTA DE FERIAS' },
+          { matricula: '1004', nome: 'QUEM ESTA EM CURSO' },
+          { matricula: '1005', nome: 'QUEM TEM FOLGA AGRUPADA' },
+        ];
+        window._escalaDias = new Map([
+          ['1001|10', { status: 'F' }],
+          ['1003|10', { status: 'L' }],
+          ['1004|10', { status: 'K' }],
+          ['1005|10', { status: 'FA' }],
+          ['1001|11', { status: 'F' }],
+        ]);
+
+        /* Cada célula de dia também carrega data-mat; o que interessa
+           aqui é quem aparece, não quantas vezes. */
+        const nomes = (html) => [...new Set((html.match(/data-mat="(\d+)"/g) || []).map((x) => x.slice(10, -1)))];
+        const semFiltro = nomes(escalaGradeEnxutaHTML(2026, 12, 31));
+
+        const msgs = []; const origMsg = window.escalaMsg;
+        window.escalaMsg = (t) => msgs.push(String(t));
+        window.escalaGradeAtualiza = () => {};
+        escalaSetFiltroDiaDia('10');
+        escalaSetFiltroDiaModo('folga');
+        const soFolga = nomes(escalaGradeEnxutaHTML(2026, 12, 31));
+        const avisoFolga = msgs[msgs.length - 1];
+        const chipsFolga = typeof escalaChipsFiltros === 'function' ? escalaChipsFiltros() : null;
+
+        escalaSetFiltroDiaModo('trabalhando');
+        const soTrabalho = nomes(escalaGradeEnxutaHTML(2026, 12, 31));
+
+        /* Clicar de novo no botão aceso desliga. */
+        escalaSetFiltroDiaModo('trabalhando');
+        const desligado = nomes(escalaGradeEnxutaHTML(2026, 12, 31));
+
+        /* E a troca de mês não carrega o filtro junto. */
+        escalaSetFiltroDiaDia('10'); escalaSetFiltroDiaModo('folga');
+        const antesDaTroca = escalaFiltroDiaAtivo();
+        escalaLimparFiltroDia(true);
+        const depoisDaTroca = escalaFiltroDiaAtivo();
+
+        window.escalaMsg = origMsg;
+        return { semFiltro, soFolga, soTrabalho, desligado, avisoFolga,
+          chipsFolga: JSON.stringify(chipsFolga || []), antesDaTroca, depoisDaTroca };
+      });
+
+      ok(r.semFiltro.length === 5, 'sem filtro, a escala inteira aparece');
+      ok(r.soFolga.join(',') === '1001,1005',
+        `no dia 10, de folga: só quem tem F e quem tem FA (veio ${r.soFolga.join(',') || 'ninguém'})`);
+      ok(r.soTrabalho.join(',') === '1002',
+        `trabalhando: só quem não tem marcação nenhuma — férias e curso não são trabalho (veio ${r.soTrabalho.join(',') || 'ninguém'})`);
+      ok(r.desligado.length === 5, 'clicar de novo no botão aceso devolve a escala inteira');
+      ok(/dia 10/i.test(r.avisoFolga || '') && /2 colaborador/.test(r.avisoFolga || ''),
+        'a tela diz quantos ficaram no filtro');
+      ok(/1 no posto/.test(r.avisoFolga || ''),
+        'e quantos estão do outro lado — é esse número que dá sentido ao primeiro');
+      /* Filtro ligado que não se anuncia é gente escondida sem aviso. */
+      ok(/Dia 10/.test(r.chipsFolga) && /folga/i.test(r.chipsFolga),
+        'e o filtro ligado vira chip na barra de resumo');
+      ok(r.antesDaTroca && !r.depoisDaTroca, 'trocar de mês ou de base desliga o filtro');
+
+      /* Na Capacity a grade mostra também as posições que o
+         dimensionamento pede e ninguém cobre. Elas são o retrato do que
+         falta contratar — e não têm nada a dizer sobre um dia: posição
+         vaga não trabalha nem folga. Deixá-las ali infla a lista de
+         quem o supervisor está procurando. */
+      const cap = await page.evaluate(() => {
+        window._escalaCenario = 'dimensionada';
+        window.escalaCarregarMapaDim = () => ({ 'AUX RAMPA I': 'Auxiliar de Rampa' });
+        window._escalaPosicoesDim = [
+          { funcao: 'AUX RAMPA I', entrada: '05:00', saida: '11:00', carga: 180, qtd: 6, setor: 'RAMPA' },
+        ];
+        window.escalaAplicarFiltroSituacao = window.escalaAplicarFiltroSituacao || ((l) => l);
+        escalaLimparFiltroDia(true);
+        const semFiltro = escalaGradeEnxutaHTML(2026, 12, 31);
+        window.escalaGradeAtualiza = () => {};
+        escalaSetFiltroDiaDia('10'); escalaSetFiltroDiaModo('folga');
+        const comFiltro = escalaGradeEnxutaHTML(2026, 12, 31);
+        escalaLimparFiltroDia(true);
+        const conta = (h) => (h.match(/escala-enx-vaga/g) || []).length;
+        return { vagasSem: conta(semFiltro), vagasCom: conta(comFiltro),
+          gente: [...new Set((comFiltro.match(/data-mat="(\d+)"/g) || []).map((x) => x.slice(10, -1)))] };
+      });
+      ok(cap.vagasSem > 0, 'sem filtro, a Capacity mostra as posições sem ninguém');
+      ok(cap.vagasCom === 0, 'com o filtro de dia, elas somem — posição vaga não trabalha nem folga');
+      ok(cap.gente.join(',') === '1001,1005', 'e sobram só as pessoas de folga naquele dia');
+    }
+
     sec('9. Nenhum erro de script');
     ok(erros.length === 0, 'a página carregou sem exceção' + (erros.length ? ': ' + erros.join(' | ') : ''));
   } finally {

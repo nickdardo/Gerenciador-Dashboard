@@ -434,6 +434,37 @@
           }
           anivCol = acharColunaAniversario(get, dr.r + 1, endRow, lastCur + 1, limite, d1904, gente);
         }
+        /* Esta aba foi gerada pelo painel?
+
+           A diferença não é cosmética. Numa escala da operação, texto na
+           coluna B com a coluna A vazia é TÍTULO DE GRUPO — é assim que
+           essas planilhas marcam "Rampa-A", "Limpeza manhã", e mudar
+           isso quebraria todas elas.
+
+           No arquivo que o painel exporta para preencher, a mesma coisa
+           significa o oposto: a coluna A nasce vazia (a posição ainda
+           não tem matrícula), a B é a fórmula que puxa o nome da BD, e
+           quem preenche digita a matrícula OU escreve o nome direto por
+           cima da fórmula. Escrever o nome é o caminho mais natural —
+           e era o que fazia o arquivo inteiro voltar como "achei os dias
+           do mês, mas nenhuma pessoa abaixo deles": cada nome digitado
+           virava um título de grupo, e a escala chegava vazia.
+
+           O layout do painel é reconhecível sem carimbo nenhum, o que
+           importa porque os arquivos já exportados e já preenchidos
+           precisam entrar: MATRÍCULA e NOME nas duas primeiras colunas,
+           CH na sexta, e o dia 1º na sétima. Nenhuma escala da operação
+           tem essa forma. Reconhecida a aba, a leitura inverte:
+
+             • nome na coluna B  → pessoa, com ou sem matrícula;
+             • matrícula na A sem nome → pessoa (o nome é resolvido
+               depois, pelo cadastro — é o caso de quem digitou a
+               matrícula num leitor que não recalculou a fórmula);
+             • texto na A com a B vazia → título de grupo, que é
+               exatamente como o painel os escreve. */
+        const modeloPainel = norm(get(dr.r, 1)) === 'MATRICULA' && norm(get(dr.r, 2)) === 'NOME'
+          && norm(get(dr.r, 6)) === 'CH' && firstCur === 7;
+
         const title = String(get(hdr, 2) ?? get(hdr, 1) ?? sh.name).trim() || sh.name;
         const block = { title, headerRow: hdr, dateRow: dr.r, cur, prevCols, prevDates, groups: [] };
         let label = null, run = null, labelUse = {};
@@ -459,7 +490,13 @@
              ocupada, e a escala do mês já tem que prever a cobertura. */
           const codigoVaga = typeof A === 'string' && /^[A-Za-z]{1,3}[-_ ]?\d{1,4}$/.test(A.trim());
           const vaga = !!(codigoVaga && temNome);
-          const isEmp = (typeof A === 'number' && A >= 1000 && temNome) || vaga;
+          /* Matrícula digitada em célula de texto. Fora do modelo do
+             painel ela continua caindo no ramo de rótulo, com o aviso
+             de sempre; aqui ela é o que é. */
+          const matTexto = modeloPainel && typeof A === 'string' && /^\d{3,}$/.test(A.trim());
+          const temMat = (typeof A === 'number' && A >= 1000) || matTexto;
+          const isEmp = (typeof A === 'number' && A >= 1000 && temNome) || vaga
+            || (modeloPainel && !/^total/i.test(String(A ?? '').trim()) && (temNome || temMat));
           if (!isEmp) {
             closeRun();
             const a = typeof A === 'string' ? A.trim() : '', b = typeof B === 'string' ? B.trim() : '';
@@ -498,8 +535,27 @@
           const chv = chCol ? get(r, chCol) : null;
           const gv = goldCol ? get(r, goldCol) : null;
           const fmtTime = (v) => { if (typeof v !== 'number') return ''; const m = Math.round((v % 1) * 1440); return String(Math.floor(m / 60) % 24).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0'); };
+          /* No modelo do painel a matrícula pode faltar (quem preencheu
+             escreveu só o nome) ou vir como texto (colada de outro
+             sistema). Nos dois casos a linha é gente: o que varia é o
+             que dá para gravar depois, e isso quem resolve é a tela de
+             importação, contra o cadastro da base. */
+          const matLida = vaga ? String(A).trim()
+            : matTexto ? Number(String(A).trim())
+            : (typeof A === 'number' ? A : null);
+          /* O relato continua, mesmo agora que a linha é lida como
+             gente: a matrícula em texto quebra o PROCV do nome, a
+             matrícula sem nome quase sempre é matrícula que não está na
+             BD, e o nome sem matrícula não tem como virar colaborador
+             sozinho. O que mudou foi o estrago — não a necessidade de
+             contar o que foi encontrado. */
+          if (modeloPainel) {
+            if (matTexto) out.estrutura.push({ aba: sh.name, linha: r, tipo: 'matricula-texto', valor: String(A).trim() });
+            else if (!temNome && matLida !== null) out.estrutura.push({ aba: sh.name, linha: r, tipo: 'sem-nome', valor: matLida });
+            else if (temNome && matLida === null) out.estrutura.push({ aba: sh.name, linha: r, tipo: 'sem-matricula', valor: B.trim() });
+          }
           const emp = {
-            id: sh.name + '!' + r, row: r, mat: vaga ? String(A).trim() : A, name: B.trim(), vaga, fixed, prev: prevCodes,
+            id: sh.name + '!' + r, row: r, mat: matLida, name: temNome ? B.trim() : '', vaga, fixed, prev: prevCodes,
             ch: typeof chv === 'number' ? Math.round(chv) : null,
             gold: gv === 1 || gv === true || gv === '1',
             team: teamCol ? String(get(r, teamCol) ?? '') : '',

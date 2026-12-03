@@ -201,22 +201,59 @@ wb.save(${JSON.stringify(entrada)})
       'dizendo em que linha cada uma está — sem isso não dá para corrigir');
   }
 
-  sec('3b. O estrago que esses estados causam, medido');
+  sec('3b. No arquivo do painel, nenhum desses estados perde gente');
   {
-    /* Não é teoria: a matrícula em texto vira título de grupo e a linha
-       some; a matrícula sem nome parte o grupo em dois. Este teste
-       existe para que o dia em que o motor mudar de comportamento aqui
-       seja um dia em que alguém escolheu mudar. */
+    /* Este teste media o estrago: a matrícula em texto virava título de
+       grupo e a pessoa sumia; a matrícula sem nome partia o bloco em
+       dois. O estrago era real e foi medido aqui por boas razões — mas
+       ele existia num arquivo que o PRÓPRIO painel gera, onde não havia
+       ambiguidade nenhuma a respeitar.
+
+       O motor agora reconhece esse layout (MATRÍCULA e NOME nas duas
+       primeiras colunas, CH na sexta, dia 1º na sétima) e lê a linha
+       pelo que ela é. O alarme continua, porque o usuário ainda precisa
+       corrigir; o que não acontece mais é perder a pessoa calado. A
+       seção 3c prova que a escala de outro formato não mudou. */
     const grupos = model3.sheets[0] ? model3.sheets[0].blocks[0].groups : [];
     const nomes = grupos.map((g) => g.name);
-    ok(nomes.some((n) => /0001003/.test(n)),
-      'a matrícula em texto virou mesmo nome de grupo');
-    ok(grupos.length > 1, 'e a linha sem nome partiu o bloco em mais de um grupo');
+    ok(!nomes.some((n) => /0001003/.test(n)),
+      'a matrícula em texto não vira mais nome de grupo');
+    eq(grupos.length, 1, 'e o bloco continua inteiro, num grupo só');
     const emps = grupos.flatMap((g) => g.emps);
-    ok(!emps.some((e) => String(e.mat) === '0001003'),
-      'a pessoa da linha em texto não está na escala — é o que o alarme evita');
+    ok(emps.some((e) => Number(e.mat) === 1003),
+      'a linha com a matrícula em texto está na escala, como gente');
+    ok(emps.some((e) => Number(e.mat) === 9999),
+      'e a matrícula que não existe na BD também — sem nome, mas sem partir o grupo');
     const carla = emps.find((e) => e.name === 'CARLA MENDES');
     ok(carla && !carla.entrada, 'e quem digitou a entrada como texto ficou sem horário');
+  }
+
+  sec('3c. A escala de outro formato continua sendo lida como sempre');
+  {
+    /* O reconhecimento do layout do painel é o que permite inverter a
+       leitura; fora dele, texto na coluna B com a A vazia é TÍTULO DE
+       GRUPO, e é assim que as escalas da operação sempre marcaram turno
+       e setor. Se esta seção falhar, a correção vazou para arquivos que
+       não são nossos — e aí cada título de grupo vira uma pessoa
+       fantasma recebendo folga. */
+    const ws = { '!ref': 'A1:AZ12' };
+    const põe = (ref, v) => { ws[ref] = typeof v === 'number' ? { t: 'n', v } : { t: 's', v }; };
+    /* Layout da operação: nada de MATRÍCULA/NOME no cabeçalho e os dias
+       começando na coluna C. */
+    põe('A1', 'ESCALA DEZEMBRO'); põe('B2', 'RAMPA-A');
+    const prim = Math.round((Date.UTC(2026, 11, 1) - Date.UTC(1899, 11, 30)) / 86400000);
+    for (let d = 0; d < 31; d++) ws[XLSX.utils.encode_col(2 + d) + '3'] = { t: 'n', v: prim + d };
+    põe('B4', 'TURNO DA MANHÃ');            // título de grupo, do jeito da operação
+    põe('A5', 1001); põe('B5', 'ANA PAULA SOUZA');
+    const wbLegado = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wbLegado, ws, 'ESCALA');
+    const buf = XLSX.write(wbLegado, { bookType: 'xlsx', type: 'array' });
+    const { model } = await lerCom(buf, 'uma escala no formato da operação');
+    const grupos = model.sheets[0] ? model.sheets[0].blocks[0].groups : [];
+    ok(grupos.some((g) => /TURNO DA MANHÃ/.test(g.name)),
+      'o texto na coluna B continua sendo o nome do grupo');
+    const emps = grupos.flatMap((g) => g.emps);
+    eq(emps.length, 1, 'e só a linha com matrícula é pessoa');
   }
 
   // ═══════════════════════════════════════════════════════════════════
@@ -561,6 +598,63 @@ with zipfile.ZipFile(${JSON.stringify(arq)}) as z:
     } catch (_) { abriu = false; }
     ok(abriu && fs.existsSync(path.join(conv, 'cores.xlsx')),
       'e o arquivo continua abrindo depois de reescrito');
+  }
+
+  // ═══════════════════════════════════════════════════════════════════
+  sec('12. Preenchido só com NOMES, o arquivo volta a ser lido');
+  {
+    /* O relato do usuário, inteiro: exportou as posições, preencheu as
+       folgas e escreveu os nomes à mão, e a importação devolveu "achei
+       os dias do mês na linha 4, mas nenhuma pessoa abaixo deles" — em
+       todas as abas, sem nenhuma linha aproveitada.
+
+       Escrever o nome é o caminho mais natural: é a coluna que a pessoa
+       está lendo, e a coluna da matrícula sai vazia justamente porque a
+       posição ainda não tem ninguém. Só que, no resto do mundo das
+       escalas, nome com matrícula vazia significa TÍTULO DE GRUPO — e
+       era isso que cada nome digitado virava.
+
+       Este teste faz o caminho que o usuário fez, com LibreOffice no
+       meio para que as fórmulas vivam de verdade. */
+    const wb = FM.construirLivre({
+      ano: 2027, mes0: 0, base: 'GRU', efetivo: EFETIVO, linhasFormula: 0,
+      abas: [{ nome: 'Auxiliar de Rampa', grupos: [{ nome: 'AUX RAMPA I — 06:00 ÀS 12:00', pessoas: [
+        { posicao: true, mat: null, funcao: 'AUX RAMPA I', entrada: '06:00', saida: '12:00', chPlanejada: 180 },
+        { posicao: true, mat: null, funcao: 'AUX RAMPA I', entrada: '06:00', saida: '12:00', chPlanejada: 180 },
+        { posicao: true, mat: null, funcao: 'AUX RAMPA I', entrada: '06:00', saida: '12:00', chPlanejada: 180 },
+      ] }] }],
+    });
+    const buf = preencherERecalcular(wb, [
+      ['Auxiliar de Rampa', 'B6', "'ANA PAULA SOUZA'"],      // nome à mão, sem matrícula
+      ['Auxiliar de Rampa', 'G6', "'F'"], ['Auxiliar de Rampa', 'H6', "'F'"],
+      ['Auxiliar de Rampa', 'B7', "'BRUNO LIMA COSTA'"],
+      ['Auxiliar de Rampa', 'I7', "'FA'"],
+      ['Auxiliar de Rampa', 'A8', '1003'],                   // e uma pela matrícula, como antes
+    ], 'so-nomes');
+
+    const { model } = await lerCom(buf, 'o arquivo preenchido só com nomes');
+    const grupos = model.sheets[0] ? model.sheets[0].blocks[0].groups : [];
+    const emps = grupos.flatMap((g) => g.emps);
+    eq(emps.length, 3, 'as três linhas voltam como gente — era zero antes');
+    eq(grupos.length, 1, 'e no mesmo grupo: nome digitado não vira título');
+    eq((grupos[0] || {}).name, 'AUX RAMPA I — 06:00 ÀS 12:00',
+      'o título do grupo continua sendo o do dimensionamento');
+
+    const ana = emps.find((e) => e.name === 'ANA PAULA SOUZA');
+    ok(ana && !ana.mat, 'quem foi escrito só pelo nome vem sem matrícula');
+    ok(ana && ana.fixed[0] === 'F' && ana.fixed[1] === 'F', 'com as folgas que foram preenchidas');
+    ok(ana && ana.entrada === '06:00', 'e com o horário da posição que ocupou');
+
+    /* Sem matrícula não há como gravar colaborador nenhum, então a
+       linha precisa ser RELATADA — é o que a importação lê para ir
+       procurar essa pessoa no cadastro da base. */
+    const semMat = (model.estrutura || []).filter((e) => e.tipo === 'sem-matricula');
+    eq(semMat.length, 2, 'o painel relata as linhas sem matrícula');
+    ok(semMat.every((e) => e.linha === 6 || e.linha === 7), 'dizendo em que linha cada uma está');
+
+    const carla = emps.find((e) => Number(e.mat) === 1003);
+    ok(carla && carla.name === 'CARLA MENDES',
+      'e quem digitou a matrícula continua ganhando o nome pela fórmula');
   }
 
   limpar();
