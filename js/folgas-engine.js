@@ -1592,7 +1592,79 @@
 
      `paineis` mapeia nome de aba para a célula do canto ("G5"); aba que
      não estiver no mapa fica como está. */
-  async function finalizarXlsx(buf, { paineis = {}, calcular = true } = {}) {
+  /* As três cores do fim de semana e do feriado, iguais às da tela.
+
+     Vão como formatação CONDICIONAL, não como cor fixa de célula, e a
+     razão é prática: cor fixa só existe em célula que existe, e numa
+     escala em branco a coluna do domingo é justamente a que não tem
+     célula nenhuma. A regra condicional pinta a faixa inteira, cheia ou
+     vazia. */
+  const DXF_FDS = [
+    { nome: 'dom', cor: 'FFFCE4C4' },   // domingo, dourado
+    { nome: 'sab', cor: 'FFD9E9F7' },   // sábado, azul frio
+    { nome: 'fer', cor: 'FFF9D2D2' },   // feriado, vermelho
+  ];
+
+  function blocoDxfs(xml) {
+    const dxfs = DXF_FDS.map((d) =>
+      `<dxf><fill><patternFill patternType="solid"><fgColor rgb="${d.cor}"/>`
+      + `<bgColor rgb="${d.cor}"/></patternFill></fill></dxf>`).join('');
+    const novo = `<dxfs count="${DXF_FDS.length}">${dxfs}</dxfs>`;
+    if (/<dxfs[^>]*\/>/.test(xml)) return xml.replace(/<dxfs[^>]*\/>/, novo);
+    if (/<dxfs[^>]*>[\s\S]*?<\/dxfs>/.test(xml)) {
+      /* Já havia dxfs: os nossos entram no FIM e os índices saem daí.
+         Reescrever os de alguém mais apagaria formatação existente. */
+      const m = /<dxfs count="(\d+)">([\s\S]*?)<\/dxfs>/.exec(xml);
+      if (m) return xml.replace(m[0], `<dxfs count="${Number(m[1]) + DXF_FDS.length}">${m[2]}${dxfs}</dxfs>`);
+    }
+    return xml.replace('</styleSheet>', `${novo}</styleSheet>`);
+  }
+
+  function baseDxf(xml) {
+    const m = /<dxfs count="(\d+)"/.exec(xml);
+    return m ? Number(m[1]) : 0;
+  }
+
+  /* A escala de cor da linha "TOTAL TRABALHANDO NO DIA".
+
+     Relativa ao que o GRUPO pede, não ao melhor dia do mês: 4 de 4 é
+     verde e 4 de 20 é vermelho, e uma escala pelo mínimo e máximo da
+     própria linha pintaria os dois iguais. Vermelho na metade do
+     efetivo, amarelo em 80%, verde no cheio. */
+  function regraEscala(ref, posicoes, prioridade) {
+    const p = Math.max(1, Number(posicoes) || 1);
+    const val = (f) => Math.max(0, Math.round(p * f * 100) / 100);
+    return `<conditionalFormatting sqref="${ref}"><cfRule type="colorScale" priority="${prioridade}">`
+      + `<colorScale><cfvo type="num" val="${val(0.5)}"/><cfvo type="num" val="${val(0.8)}"/>`
+      + `<cfvo type="num" val="${val(1)}"/>`
+      + `<color rgb="FFF8696B"/><color rgb="FFFFEB84"/><color rgb="FF63BE7B"/></colorScale></cfRule>`
+      + `</conditionalFormatting>`;
+  }
+
+  function comCores(xml, cfg, dxf0) {
+    if (!cfg) return xml;
+    let out = '', prio = 1;
+    const faixa = (cols, nome) => (cols || []).map((c) => `${c}${cfg.de}:${c}${cfg.ate}`).join(' ');
+    DXF_FDS.forEach((d, i) => {
+      const cols = (cfg.colunas || {})[d.nome] || [];
+      if (!cols.length) return;
+      /* Uma regra só para todas as colunas daquele tipo: o atributo
+         sqref aceita várias faixas separadas por espaço, e uma regra
+         por coluna multiplicaria por 31 o tamanho do arquivo. */
+      out += `<conditionalFormatting sqref="${faixa(cols, d.nome)}">`
+        + `<cfRule type="expression" dxfId="${dxf0 + i}" priority="${prio++}"><formula>TRUE()</formula></cfRule>`
+        + `</conditionalFormatting>`;
+    });
+    for (const t of cfg.trabalhando || []) out += regraEscala(`${t.inicio}:${t.fim}`, t.posicoes, prio++);
+    if (!out) return xml;
+    /* Pelo esquema do OOXML, conditionalFormatting vem depois de
+       sheetData e ANTES de ignoredErrors. Fora de ordem, o Excel recusa
+       o arquivo inteiro em vez de ignorar a tag. */
+    if (xml.includes('<ignoredErrors')) return xml.replace('<ignoredErrors', out + '<ignoredErrors');
+    return xml.replace('</worksheet>', out + '</worksheet>');
+  }
+
+  async function finalizarXlsx(buf, { paineis = {}, calcular = true, cores = {} } = {}) {
     const entries = readZip(buf);
     const byName = new Map(entries.map((e) => [e.name, e]));
     const dec = new TextDecoder(), enc = new TextEncoder();
@@ -1602,6 +1674,7 @@
        rels que loadWorkbook usa. Sem isso só daria para congelar todas
        as abas iguais, e a aba BD não quer seis colunas congeladas. */
     const porCaminho = new Map();
+    const coresPorCaminho = new Map();
     const wbXml = await txt('xl/workbook.xml');
     const relsXml = await txt('xl/_rels/workbook.xml.rels');
     if (wbXml && relsXml) {
@@ -1612,15 +1685,27 @@
       }
       for (const m of wbXml.matchAll(/<sheet\s[^>]*>/g)) {
         const nome = attr(m[0], 'name'), caminho = relMap[attr(m[0], 'r:id')];
-        if (caminho && paineis[nome]) porCaminho.set(caminho, paineis[nome]);
+        if (!caminho) continue;
+        if (paineis[nome]) porCaminho.set(caminho, paineis[nome]);
+        if (cores[nome]) coresPorCaminho.set(caminho, cores[nome]);
       }
     }
 
+    /* Os dxfs são do livro inteiro, e os índices das regras apontam
+       para eles — então a base é lida UMA vez, antes de reescrever
+       qualquer folha. */
+    const stylesXml = coresPorCaminho.size ? await txt('xl/styles.xml') : null;
+    const dxf0 = stylesXml ? baseDxf(stylesXml) : 0;
+
     const out = [];
     for (const e of entries) {
-      if (porCaminho.has(e.name)) {
-        out.push({ name: e.name, time: e.time, date: e.date,
-          data: enc.encode(comPainelCongelado(dec.decode(await entryBytes(e)), porCaminho.get(e.name))) });
+      if (porCaminho.has(e.name) || coresPorCaminho.has(e.name)) {
+        let xml = dec.decode(await entryBytes(e));
+        if (porCaminho.has(e.name)) xml = comPainelCongelado(xml, porCaminho.get(e.name));
+        if (coresPorCaminho.has(e.name)) xml = comCores(xml, coresPorCaminho.get(e.name), dxf0);
+        out.push({ name: e.name, time: e.time, date: e.date, data: enc.encode(xml) });
+      } else if (stylesXml && e.name === 'xl/styles.xml') {
+        out.push({ name: e.name, time: e.time, date: e.date, data: enc.encode(blocoDxfs(stylesXml)) });
       } else if (calcular && e.name === 'xl/workbook.xml') {
         let xml = dec.decode(await entryBytes(e));
         if (/<calcPr\b/.test(xml)) { if (!/fullCalcOnLoad=/.test(xml)) xml = xml.replace(/<calcPr\b/, '<calcPr fullCalcOnLoad="1"'); }

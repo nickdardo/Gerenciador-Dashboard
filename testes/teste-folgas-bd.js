@@ -490,6 +490,79 @@ with zipfile.ZipFile(${JSON.stringify(arq)}) as z:
       'e nenhuma linha de resumo virou grupo na leitura do painel');
   }
 
+  // ═══════════════════════════════════════════════════════════════════
+  sec('11. Cores: fim de semana, feriado e a linha de quem fica no posto');
+  {
+    /* Na tela, domingo é dourado, sábado é azul e feriado é vermelho —
+       e é por essas cores que se lê uma escala de relance. No Excel
+       eram 31 colunas iguais, e achar o domingo exigia conferir o
+       cabeçalho coluna a coluna.
+
+       Vão como formatação CONDICIONAL, e não como cor fixa de célula,
+       porque cor fixa só existe em célula que existe: numa escala em
+       branco a coluna do domingo é justamente a que não tem célula
+       nenhuma. O SheetJS não escreve nem uma coisa nem outra, então
+       isto só existe porque o arquivo é reescrito depois. */
+    const pos = (q) => Array.from({ length: q },
+      () => ({ posicao: true, mat: null, funcao: 'AUX RAMPA I', entrada: '06:00', saida: '12:00', chPlanejada: 180 }));
+    const wb = FM.construirLivre({ ano: 2027, mes0: 0, base: 'GRU', efetivo: EFETIVO, abas: [
+      { nome: 'Rampa', titulo: 'Rampa', linhasFormula: 0,
+        grupos: [{ nome: 'AUX RAMPA I — 06:00 ÀS 12:00', pessoas: pos(4) }] },
+    ] });
+    const abasEsc = wb._abasEscala || [];
+    const bytes = await E.finalizarXlsx(XLSX.write(wb, { bookType: 'xlsx', type: 'array' }), {
+      paineis: Object.fromEntries(abasEsc.map((n) => [n, FM.CANTO_CONGELADO])),
+      cores: FM.coresDoWorkbook(wb, abasEsc),
+    });
+    const arq = path.join(tmp, 'cores.xlsx');
+    fs.writeFileSync(arq, Buffer.from(await bytes.arrayBuffer()));
+    const lerZip = (dentro) => {
+      const py = path.join(tmp, 'lz.py');
+      fs.writeFileSync(py, `import zipfile,sys
+with zipfile.ZipFile(${JSON.stringify(arq)}) as z:
+    sys.stdout.write(z.read(${JSON.stringify(dentro)}).decode('utf-8','replace'))
+`);
+      return execFileSync('python3', ['-I', py], { stdio: 'pipe' }).toString();
+    };
+    const folha = lerZip('xl/worksheets/sheet1.xml');
+    const estilos = lerZip('xl/styles.xml');
+
+    ok(/<dxfs count="3">/.test(estilos), 'o arquivo ganha as três cores da tela');
+    ok(/FFFCE4C4/.test(estilos) && /FFD9E9F7/.test(estilos) && /FFF9D2D2/.test(estilos),
+      'dourado para domingo, azul para sábado, vermelho para feriado');
+
+    /* Janeiro de 2027 começa numa sexta: os domingos caem nos dias 3,
+       10, 17, 24 e 31 — colunas I, P, W, AD e AK. */
+    ok(/sqref="I5:I\d+ P5:P\d+ W5:W\d+ AD5:AD\d+ AK5:AK\d+"/.test(folha),
+      'os cinco domingos de janeiro/2027 estão pintados, e só eles');
+    ok(/sqref="H5:H\d+ O5:O\d+ V5:V\d+ AC5:AC\d+ AJ5:AJ\d+"/.test(folha),
+      'e os cinco sábados');
+    /* 1º de janeiro é feriado nacional e cai numa sexta: a coluna G
+       tem de sair vermelha, não sem cor. */
+    ok(/sqref="G5:G\d+"/.test(folha), 'o feriado do dia 1º também ganha cor');
+
+    /* A escala de cor da linha de quem fica no posto é relativa ao que
+       o GRUPO pede: 4 de 4 é verde e 4 de 20 é vermelho. Uma escala
+       pelo mínimo e máximo da própria linha pintaria os dois iguais. */
+    ok(/type="colorScale"/.test(folha), 'a linha de quem fica no posto ganha escala de cor');
+    ok(/<cfvo type="num" val="2"\/><cfvo type="num" val="3.2"\/><cfvo type="num" val="4"\/>/.test(folha),
+      'com os cortes em metade, 80% e cheio das 4 posições do grupo');
+    ok(/FFF8696B[\s\S]{0,80}FF63BE7B/.test(folha), 'do vermelho ao verde');
+
+    /* Reescrever o zip à mão é onde se estraga um arquivo sem
+       perceber: formatação condicional fora de ordem faz o Excel
+       recusar o arquivo inteiro, não ignorar a tag. */
+    const conv = path.join(tmp, 'abrecores');
+    fs.mkdirSync(conv, { recursive: true });
+    let abriu = true;
+    try {
+      execFileSync('soffice', ['--headless', '--norestore', '--convert-to', 'xlsx', '--outdir', conv, arq],
+        { stdio: 'pipe', timeout: 180000 });
+    } catch (_) { abriu = false; }
+    ok(abriu && fs.existsSync(path.join(conv, 'cores.xlsx')),
+      'e o arquivo continua abrindo depois de reescrito');
+  }
+
   limpar();
   console.log('');
   if (fail) { console.log(`\x1b[31m✗ ${fail} falha(s) de ${pass + fail}\x1b[0m`); process.exit(1); }

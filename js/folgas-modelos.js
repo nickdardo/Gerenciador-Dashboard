@@ -89,7 +89,7 @@
   /* `grupos` é [{ nome, pessoas: [{ mat, nome, ch, entrada, equipe, vaga }] }].
      Grupo sem nome não gera linha de rótulo — é o caso do modelo enxuto,
      em que o bloco inteiro é um grupo só e o título da aba já o nomeia. */
-  function montarAba({ titulo, subtitulo, ano, mes0, grupos, exemplo, linhasFormula }) {
+  function montarAba({ titulo, subtitulo, ano, mes0, grupos, exemplo, linhasFormula, feriados }) {
     const D = diasNoMes(ano, mes0);
     const prim = serialDe(ano, mes0, 1);
 
@@ -157,6 +157,16 @@
     set(HDR, C_ENT, 'HORÁRIO');
     set(HDR, C_CH, 'CARGA HORARIA');
 
+    /* As colunas que ganham cor.
+
+       Fim de semana e feriado são lidos de relance na escala de papel e
+       na tela do painel; no Excel eram 31 colunas iguais, e achar o
+       domingo exigia conferir o cabeçalho coluna a coluna. As mesmas
+       três cores da tela vêm para cá: domingo em dourado, sábado em
+       azul frio, feriado em vermelho. */
+    const feriadoNoDia = new Set((feriados || []).map(Number).filter(Boolean));
+    const colunasCor = { sab: [], dom: [], fer: [] };
+
     for (let dia = 1; dia <= D; dia++) {
       const c = C0 + dia - 1;
       const s = prim + dia - 1;
@@ -164,6 +174,12 @@
       set(HDR, c, DOW[d.getUTCDay()]);
       set(LINHA_DATA, c, s);
       datas.push([LINHA_DATA, c]);
+      /* Feriado vence o fim de semana: um feriado que cai no domingo
+         continua sendo feriado, e é essa a informação que muda a
+         escala. */
+      if (feriadoNoDia.has(dia)) colunasCor.fer.push(c);
+      else if (d.getUTCDay() === 0) colunasCor.dom.push(c);
+      else if (d.getUTCDay() === 6) colunasCor.sab.push(c);
     }
 
     /* O que sobrou para depois do mês.
@@ -295,6 +311,7 @@
        ignora — é assim que as planilhas da operação sempre fecharam
        blocos. */
     const AUSENTES = ['F', 'FA', 'L', 'K', 'AF', 'CH'];
+    const linhasTrabalhando = [];
     const faixa = (c, r0, r1) => `${colLetra(c)}${r0}:${colLetra(c)}${r1}`;
     function resumo(rotulo, r0, r1, quantas) {
       if (r1 < r0) return;
@@ -308,6 +325,11 @@
       }
       r++;
       set(r, 1, `TOTAL TRABALHANDO NO DIA${rotulo}`);
+      /* Esta é a linha que ganha a escala de cor: vermelho onde sobra
+         pouca gente, verde onde a posição está cheia. Guardo a linha e
+         quantas posições ela tem, porque a cor é relativa ao que o
+         grupo pede — 4 de 4 é verde, 4 de 20 não. */
+      linhasTrabalhando.push({ linha: r, posicoes: quantas });
       for (let d = 0; d < D; d++) {
         const f = faixa(C0 + d, r0, r1);
         /* Posições menos todo mundo que não está no posto: folga, folga
@@ -435,7 +457,9 @@
        lidas por ninguém — é espaço de trabalho. */
     if (exemplo) r += 40;
 
-    return { celulas, datas, horas, formulas, ultimaLinha: r, ultimaColuna: COL_CH + 2, L };
+    return { celulas, datas, horas, formulas, ultimaLinha: r, ultimaColuna: COL_CH + 2, L,
+      cores: { colunas: colunasCor, trabalhando: linhasTrabalhando, primeiraLinha: LINHA_DATA + 1,
+        diaIni: C0, diaFim: FIM_MES } };
   }
 
   /* ------------------------------------------------------------ aba BD -- */
@@ -866,13 +890,17 @@
        cabeçalho: rolar o mês até o dia 31 sem perder de vista de quem é
        a linha é o que faz a diferença entre conferir e adivinhar. */
     ws['!freeze'] = { xSplit: 6, ySplit: 4 };
+    /* As cores viajam presas à folha porque é o gravador, lá no fim,
+       que sabe escrevê-las: o SheetJS não emite formatação
+       condicional nenhuma. */
+    ws._cores = aba.cores;
     return ws;
   }
 
   /* `pessoasPorAba` opcional: { 'LIMPEZA': [grupos...] } para a versão
      preenchida com o efetivo da base. Sem ela, o modelo sai com as linhas
      de exemplo. */
-  function construir(id, { ano, mes0, base, pessoasPorAba, efetivo } = {}) {
+  function construir(id, { ano, mes0, base, pessoasPorAba, efetivo, feriados } = {}) {
     const modelo = MODELOS[id];
     if (!modelo) throw new Error('Modelo desconhecido: ' + id);
     const hoje = new Date();
@@ -892,6 +920,7 @@
       const aba = montarAba({
         titulo: modelo.abas.length > 1 ? nomeAba : (base ? `ESCALA — ${base}` : 'ESCALA'),
         subtitulo, ano, mes0, grupos, exemplo: !preenchida && !lista.length,
+        feriados: (feriados || feriadosDoMes(ano, mes0).map((f) => f.dia)),
         /* A primeira aba leva o bloco inteiro de linhas prontas; as
            outras levam um terço. Um arquivo de três abas com 1.500
            linhas de fórmula em cada passaria de 4.500 linhas calculadas
@@ -920,7 +949,7 @@
 
      É o mesmo montador de aba, com a mesma estrutura: o que muda é
      quem decide os nomes. */
-  function construirLivre({ ano, mes0, base, abas, subtitulo, instrucoes = true, efetivo, linhasFormula } = {}) {
+  function construirLivre({ ano, mes0, base, abas, subtitulo, instrucoes = true, efetivo, linhasFormula, feriados } = {}) {
     if (!Array.isArray(abas) || !abas.length) throw new Error('Nenhuma aba para montar.');
     const wb = XLSX.utils.book_new();
     const sub = subtitulo || `${base ? base + ' · ' : ''}${MESES[mes0]} de ${ano}`;
@@ -946,6 +975,7 @@
         titulo: a.titulo || nome, subtitulo: sub, ano, mes0,
         grupos: a.grupos || [], exemplo: false,
         linhasFormula: a.linhasFormula != null ? a.linhasFormula : linhasFormula,
+        feriados: feriados || feriadosDoMes(ano, mes0).map((f) => f.dia),
       });
       XLSX.utils.book_append_sheet(wb, folhaDe(aba), nome);
     }
@@ -985,8 +1015,9 @@
     if (!E || typeof E.finalizarXlsx !== 'function') { XLSX.writeFile(wb, nome); return; }
     const paineis = {};
     for (const aba of abasDaEscala || []) paineis[aba] = CANTO_CONGELADO;
+    const cores = coresDoWorkbook(wb, abasDaEscala);
     try {
-      const bytes = await E.finalizarXlsx(XLSX.write(wb, { bookType: 'xlsx', type: 'array' }), { paineis });
+      const bytes = await E.finalizarXlsx(XLSX.write(wb, { bookType: 'xlsx', type: 'array' }), { paineis, cores });
       baixarBytes(bytes, nome);
     } catch (e) {
       console.warn('[folgas-modelos] não consegui congelar os painéis:', e && e.message);
@@ -997,6 +1028,31 @@
   /* Primeira célula que rola: as seis colunas de identidade e as quatro
      linhas de cabeçalho ficam presas. */
   const CANTO_CONGELADO = 'G5';
+
+  /* O que cada aba de escala quer pintar, no formato que o gravador
+     entende. Fica separado de `gravar` porque os testes e os scripts
+     de verificação montam o arquivo pelo mesmo caminho. */
+  function coresDoWorkbook(wb, abasDaEscala) {
+    const cores = {};
+    for (const aba of abasDaEscala || []) {
+      const c = wb.Sheets[aba] && wb.Sheets[aba]._cores;
+      if (!c) continue;
+      const ref = String(wb.Sheets[aba]['!ref'] || '');
+      const ate = ref.split(':')[1] ? Number(ref.split(':')[1].replace(/\D/g, '')) : c.primeiraLinha;
+      cores[aba] = {
+        colunas: {
+          sab: c.colunas.sab.map(colLetra), dom: c.colunas.dom.map(colLetra),
+          fer: c.colunas.fer.map(colLetra),
+        },
+        de: c.primeiraLinha, ate,
+        trabalhando: c.trabalhando.map((t) => ({
+          inicio: `${colLetra(c.diaIni)}${t.linha}`, fim: `${colLetra(c.diaFim)}${t.linha}`,
+          posicoes: t.posicoes,
+        })),
+      };
+    }
+    return cores;
+  }
 
   function baixarBytes(bytes, nome) {
     const url = URL.createObjectURL(new Blob([bytes],
@@ -1014,7 +1070,7 @@
   }
 
   const api = { MODELOS, CH_REGRAS, MESES, construir, construirLivre, baixar, montarAba, nomeArquivo,
-    folhaBD, linhasParaDigitar, colLetra, gravar, CANTO_CONGELADO,
+    folhaBD, linhasParaDigitar, colLetra, gravar, coresDoWorkbook, CANTO_CONGELADO,
     diasNoMes, serialDe, fracao, saidaFracao, DIAS_PREV, COL_CH,
     construirCursos, baixarCursos, feriadosNacionais, feriadosDoMes, pascoa };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

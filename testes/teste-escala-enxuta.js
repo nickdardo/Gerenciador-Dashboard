@@ -1679,6 +1679,112 @@ function paginaDeTeste() {
       ok(!r.buscouEfetivo, 'e desiste antes de ir buscar o efetivo da base');
     }
 
+    sec('8z5. A volta: importar a escala preenchida no Excel');
+    {
+      /* A ida já existia; sem a volta, o trabalho feito na planilha
+         ficava preso nela. O que se tranca aqui é a leitura e o diff:
+         quem entra, quem sai e que dias o painel vai gravar.
+
+         O arquivo é o de verdade — montado pelo mesmo construtor da
+         exportação e lido pelo mesmo motor —, com matrículas digitadas
+         como o usuário digitaria. */
+      const r = await page.evaluate(async () => {
+        const FM = window.FolgaModelos, E = window.FolgaEngine;
+        const pos = (q) => Array.from({ length: q }, () => ({
+          posicao: true, mat: null, funcao: 'AUX RAMPA I', entrada: '05:00', saida: '11:00', chPlanejada: 180 }));
+        const wb = FM.construirLivre({ ano: 2026, mes0: 11, base: 'GRU', linhasFormula: 0,
+          efetivo: [{ mat: 1001, nome: 'ANA PAULA SOUZA', funcao: 'AUX RAMPA I', ch: 180, base: 'GRU' }],
+          abas: [{ nome: 'RAMPA-A', titulo: 'RAMPA-A', linhasFormula: 0,
+            grupos: [{ nome: 'AUX RAMPA I — 05:00 ÀS 11:00', pessoas: pos(3) }] }] });
+
+        /* Digita duas matrículas e algumas folgas. O nome entra como
+           valor porque aqui ninguém recalcula fórmula — é o que o Excel
+           teria gravado ao salvar. */
+        const ws = wb.Sheets['RAMPA-A'];
+        const põe = (ref, v) => { ws[ref] = typeof v === 'number' ? { t: 'n', v } : { t: 's', v }; };
+        põe('A6', 1001); põe('B6', 'ANA PAULA SOUZA'); põe('F6', 180);
+        põe('G6', 'F'); põe('H6', 'F'); põe('I6', 'L');
+        põe('A7', 2002); põe('B7', 'NOVO COLABORADOR'); põe('F7', 180);
+        põe('G7', 'AF');
+        /* E uma vaga em aberto: código no lugar da matrícula, que é
+           como a operação marca posição a contratar. O motor a trata
+           como gente para distribuir folga, mas ela não existe no
+           cadastro e não pode virar linha de colaborador. */
+        põe('A8', 'C16'); põe('B8', 'VAGA EM ABERTO'); põe('G8', 'F');
+        const bytes = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+
+        /* O painel tem outra pessoa na escala e um dia lançado nela: ela
+           tem de sair, porque não está na planilha. */
+        window._escalaBase = 'GRU'; window._escalaMes = '2026-12';
+        window._escalaCenario = 'dimensionada';
+        window._escalaColabs = [
+          { matricula: '1001', nome: 'ANA PAULA SOUZA' },
+          { matricula: '3003', nome: 'QUEM SAIU DA ESCALA' },
+        ];
+        window._escalaDias = new Map([['3003|5', { status: 'F' }], ['1001|20', { status: 'K' }]]);
+
+        const gravou = { colab: [], diaDel: [], diaUp: [], colabDel: [] };
+        const origDb = window.db;
+        window.db = { from(t) {
+          const q = { t, m: null };
+          const api = {
+            select: () => api, order: () => api, in(_, v) { q.in = v; return api; },
+            eq(col, v) { if (col === 'matricula') q.m = v; return api; },
+            upsert(linhas) { gravou[t === 'escala_dia' ? 'diaUp' : 'colab'].push(...linhas); return Promise.resolve({ error: null }); },
+            delete() { q.del = true; return api; },
+            range: () => Promise.resolve({ data: [], error: null }),
+            then(f) {
+              if (q.del) gravou[t === 'escala_dia' ? 'diaDel' : 'colabDel'].push(q.m || q.in);
+              return Promise.resolve({ data: [], error: null }).then(f);
+            },
+          };
+          return api;
+        } };
+        const origConfirm = window.confirm, origFetch = window.escalaFetchColaboradores;
+        let aviso = '';
+        window.confirm = (t) => { aviso = t; return true; };
+        window.escalaFetchColaboradores = async () => window._escalaColabs;
+        const msgs = []; const origMsg = window.escalaMsg;
+        window.escalaMsg = (t) => msgs.push(String(t));
+        try {
+          await escalaAplicarPreenchida(new Uint8Array(bytes));
+        } finally {
+          window.db = origDb; window.confirm = origConfirm; window.escalaMsg = origMsg;
+          window.escalaFetchColaboradores = origFetch;
+        }
+        return { aviso, msgs, gravou };
+      });
+
+      ok(/2 pessoa\(s\) na planilha/.test(r.aviso),
+        'lê as pessoas digitadas e ignora as posições vazias e a vaga em aberto');
+      ok(!(r.gravou.colab || []).some((c) => /VAGA EM ABERTO/.test(String(c.nome))),
+        'vaga em aberto não vira colaborador: não existe no cadastro');
+      ok(/1 entram/.test(r.aviso), 'conta quem entra na escala');
+      ok(/1 saem/.test(r.aviso), 'e quem sai dela');
+      ok(/QUEM SAIU DA ESCALA/.test(r.aviso), 'nomeando quem sai, antes de gravar');
+
+      const nomes = (r.gravou.colab || []).map((c) => c.nome);
+      ok(nomes.includes('NOVO COLABORADOR'),
+        'quem foi digitado no Excel entra na escala com o nome que a BD deu');
+      const novo = (r.gravou.colab || []).find((c) => c.nome === 'NOVO COLABORADOR');
+      ok(novo && novo.turno === 'RAMPA-A', 'no turno da aba em que foi digitado');
+      ok(novo && novo.entrada_manual === '05:00', 'com o horário da posição que ocupou');
+
+      /* AF é como o motor chama afastamento e J é como o painel chama.
+         Sem traduzir, o dia viraria código desconhecido no banco. */
+      const dias = r.gravou.diaUp || [];
+      ok(dias.some((d) => d.matricula === '1001' && d.dia === 1 && d.status === 'F'), 'as folgas do Excel vão para o mês');
+      ok(dias.some((d) => d.matricula === '1001' && d.dia === 3 && d.status === 'L'), 'as férias também');
+      ok(dias.some((d) => String(d.matricula) === '2002' && d.status === 'J'),
+        'e o AF do motor volta a ser J, que é como o painel chama afastamento');
+
+      /* O dia 20 de quem ficou estava lançado no painel e não está na
+         planilha: some, porque foi isso que se combinou — a planilha é
+         a verdade do mês. */
+      ok(!dias.some((d) => d.matricula === '1001' && d.dia === 20),
+        'o que estava lançado no painel e não está na planilha não é regravado');
+    }
+
     sec('9. Nenhum erro de script');
     ok(erros.length === 0, 'a página carregou sem exceção' + (erros.length ? ': ' + erros.join(' | ') : ''));
   } finally {

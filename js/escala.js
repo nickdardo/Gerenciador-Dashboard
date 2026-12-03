@@ -1116,6 +1116,7 @@ function escalaGradeRenderShell(el, ano, mesNum, diasNoMes) {
              elas descem como seção, todas à vista de uma vez. -->
         <input type="file" id="escala-cursos-input" ${dis} accept=".xlsx,.xls" style="display:none" onchange="escalaImportarCursos(this)">
         <input type="file" id="escala-import-input" ${dis} accept=".xlsx,.xls" style="display:none" onchange="escalaImportarEscalaExcel(this)">
+        <input type="file" id="escala-import-preenchida" ${dis} accept=".xlsx" style="display:none" onchange="escalaImportarPreenchida(this)">
       </div>
       <div id="escala-grupo-organizacao" style="display:flex;gap:16px;align-items:flex-end;flex-wrap:wrap;margin-top:10px;padding-bottom:2px">
         <div style="position:relative">
@@ -1220,7 +1221,9 @@ function escalaGradeRenderShell(el, ano, mesNum, diasNoMes) {
           /* Só na Capacity: as posições vêm do dimensionamento, e a
              Escala Base não tem dimensionamento para espelhar. */
           ...(escalaEhCapacity()
-            ? [escalaAcaoItem('userPlus', 'Exportar para preencher no Excel', 'escalaExportarParaPreencher()')]
+            ? [escalaAcaoItem('userPlus', 'Exportar para preencher no Excel', 'escalaExportarParaPreencher()'),
+               escalaAcaoItem('upload', 'Importar a escala preenchida',
+                 `document.getElementById('escala-import-preenchida').click()`, travada)]
             : []),
           escalaAcaoItem('upload', 'Importar escala do Excel', `document.getElementById('escala-import-input').click()`, travada),
           escalaAcaoItem('printer', 'Imprimir / PDF', 'escalaImprimir()'),
@@ -9307,8 +9310,20 @@ async function escalaExportarParaPreencher() {
     escalaMsg(`Não consegui distribuir as folgas (${e && e.message}). O arquivo sai com os dias em branco.`, true);
   }
 
+  /* Os feriados que ESTA base tem, não só os nacionais.
+
+     O construtor de modelos sabe calcular os nacionais sozinho, mas o
+     painel carrega também os municipais e os da base, e é por eles que
+     a escala muda de verdade. Passá-los aqui faz a coluna do feriado
+     sair vermelha no Excel pelo mesmo critério da tela. */
+  const feriadosDoMes = [];
+  for (const [iso, f] of (window._escalaFeriados || new Map())) {
+    const [a, m, d] = String(iso).split('-').map(Number);
+    if (a === ano && m === mesNum) feriadosDoMes.push(d);
+  }
+
   const wb = FolgaModelos.construirLivre({
-    ano, mes0: mesNum - 1, base, abas, efetivo,
+    ano, mes0: mesNum - 1, base, abas, efetivo, feriados: feriadosDoMes.length ? feriadosDoMes : undefined,
     subtitulo: `${base} · ${typeof adhMonthLabel === 'function' ? adhMonthLabel(mes) : mes} · posições do dimensionamento`,
   });
   await FolgaModelos.gravar(wb, `Escala_para_preencher_${base}_${mes}.xlsx`, wb._abasEscala);
@@ -9333,4 +9348,236 @@ async function escalaExportarParaPreencher() {
 function escalaChMensalDaJornada(jornada) {
   const j = Number(jornada) || 0;
   return ({ 2: 60, 3: 90, 4: 120, 6: 180, 7: 210 })[j] || 180;
+}
+
+/* ═══════════════════════════════════════════════════════════════════════
+   Importar a escala preenchida no Excel
+
+   O caminho de ida já existe: a Capacity exporta as posições do
+   dimensionamento, a pessoa digita as matrículas no Excel e o painel
+   distribui as folgas. Faltava a volta — e sem ela o trabalho feito na
+   planilha ficava preso nela.
+
+   Esta importação é diferente da que já havia ("Importar escala do
+   Excel"). Aquela lê o arquivo achatado do "Baixar Excel da escala",
+   ignora matrícula que não esteja na escala e nunca acrescenta ninguém.
+   Esta lê o arquivo de preencher — várias abas, grupos, posições — e faz
+   o contrário: o Excel passa a ser a verdade do mês. Quem foi digitado
+   lá entra, com o nome que a BD deu; quem sumiu de lá sai; os dias do
+   mês passam a ser os do arquivo.
+
+   Quem lê o arquivo é o motor de folgas, o mesmo que lê qualquer escala
+   subida no Gerenciador. Escrever um segundo leitor para o arquivo que
+   nós mesmos geramos seria criar duas interpretações do mesmo formato.
+   ═══════════════════════════════════════════════════════════════════════ */
+
+/* AF é como o motor chama afastamento; o painel chama J. O resto tem o
+   mesmo nome dos dois lados. */
+const ESCALA_COD_DO_MOTOR = { F: 'F', FA: 'FA', L: 'L', K: 'K', CH: 'CH', AF: 'J' };
+
+function escalaImportarPreenchida(input) {
+  const file = input?.files?.[0];
+  if (!file) return;
+  input.value = '';
+  if (escalaVerificarTravada()) return;
+  const leitor = new FileReader();
+  leitor.onload = async (e) => {
+    try { await escalaAplicarPreenchida(new Uint8Array(e.target.result)); }
+    catch (err) { escalaMsg(escalaTraduzirErroBanco(err.message || String(err), 'Erro ao importar'), true); }
+  };
+  leitor.readAsArrayBuffer(file);
+}
+
+async function escalaAplicarPreenchida(bytes) {
+  const E = window.FolgaEngine;
+  if (!E) { escalaMsg('O motor de folgas não carregou — recarregue a página.', true); return; }
+  const base = window._escalaBase, mes = window._escalaMes, cen = escalaCenario();
+  if (!base || !mes) { escalaMsg('Escolha a base e o mês antes de importar.', true); return; }
+
+  escalaMostrarLoading('Lendo a planilha…');
+  let wb, model;
+  try {
+    wb = await E.loadWorkbook(bytes);
+    model = E.buildModel(wb);
+  } catch (err) {
+    escalaGradeAtualiza();
+    const diag = (err.diagnostico || []).map((d) => `   ${d.aba}: ${d.motivo}`).join('\n');
+    escalaMsg(`Não consegui ler a planilha: ${err.message}${diag ? '\n' + diag : ''}`, true);
+    return;
+  }
+  escalaGradeAtualiza();
+
+  /* O mês do arquivo tem de ser o mês da tela. Importar janeiro por cima
+     de fevereiro não dá erro em lugar nenhum: grava tudo no mês errado e
+     só aparece quando alguém abre a escala e não reconhece nada. */
+  const [ano, mesNum] = mes.split('-').map(Number);
+  if (model.month.year !== ano || model.month.month !== mesNum - 1) {
+    escalaMsg(`A planilha é de ${model.month.label} e a tela está em ${mes}.`
+      + ' Troque o mês no topo ou exporte o arquivo do mês certo.', true);
+    return;
+  }
+  const D = model.month.days;
+
+  /* Função e horário de cada linha vêm das colunas que o motor não lê:
+     ele entende matrícula, nome, dias e CH, mas a função é referência de
+     quem monta. Pego direto da célula, pela linha que o próprio motor
+     informou. */
+  const celulasDaAba = new Map(wb.sheets.map((s) => [s.name, s.cells]));
+
+  const doArquivo = new Map();      // matrícula -> { nome, turno, entrada, saida, funcao, dias }
+  const semMatricula = [];
+  const foraDaBD = [];
+  for (const sh of model.sheets) {
+    const cells = celulasDaAba.get(sh.name);
+    for (const b of sh.blocks) for (const g of b.groups) for (const emp of g.emps) {
+      if (emp.vaga) continue;                       // posição ainda em aberto: não é gente
+      const mat = escalaNormMatricula(emp.mat);
+      if (!mat) continue;
+      if (!emp.name || !String(emp.name).trim()) { semMatricula.push(`${sh.name} linha ${emp.row}`); continue; }
+      const dias = {};
+      for (let d = 1; d <= D; d++) {
+        const bruto = String(emp.fixed[d - 1] || '').trim().toUpperCase();
+        if (!bruto) continue;
+        const st = ESCALA_COD_DO_MOTOR[bruto];
+        if (st) dias[d] = st;
+      }
+      const anterior = doArquivo.get(mat);
+      if (anterior) { foraDaBD.push(`${mat} aparece em ${anterior.turno} e em ${sh.name}`); continue; }
+      doArquivo.set(mat, {
+        matricula: String(emp.mat).trim(), nome: String(emp.name).trim(), turno: sh.name,
+        entrada: emp.entrada || null, saida: emp.saida || null,
+        funcao: cells ? String(cells.get('C' + emp.row) || '').trim() : '',
+        ch: emp.ch || null, dias,
+      });
+    }
+  }
+
+  if (!doArquivo.size) {
+    escalaMsg('Não achei nenhuma pessoa preenchida na planilha — só posições em branco.', true);
+    return;
+  }
+
+  // ── O que muda ────────────────────────────────────────────────────
+  const naTela = new Map((window._escalaColabs || []).map((c) => [escalaNormMatricula(c.matricula), c]));
+  const entram = [...doArquivo.keys()].filter((m) => !naTela.has(m));
+  const saem = [...naTela.keys()].filter((m) => !doArquivo.has(m));
+
+  let diasGravar = 0, diasApagar = 0;
+  const marcacoes = [];
+  for (const [, p] of doArquivo) {
+    for (let d = 1; d <= D; d++) {
+      const chave = `${p.matricula}|${d}`;
+      const atual = window._escalaDias.get(chave);
+      const novo = p.dias[d] || null;
+      if (novo && (!atual || atual.status !== novo)) { marcacoes.push({ matricula: p.matricula, dia: d, status: novo }); diasGravar++; }
+      else if (!novo && atual) diasApagar++;
+    }
+  }
+
+  const resumo = [
+    `IMPORTAR A ESCALA PREENCHIDA — ${base} · ${mes}`,
+    ``,
+    `${doArquivo.size} pessoa(s) na planilha, em ${model.sheets.length} aba(s)`,
+    `${entram.length} entram na escala do mês`,
+    `${saem.length} saem (estão na escala e não estão na planilha)`,
+    `${diasGravar} marcação(ões) a gravar · ${diasApagar} a apagar`,
+    ``,
+    `A planilha passa a ser a verdade do mês: o que estiver lançado no`,
+    `painel e não estiver nela será apagado.`,
+  ];
+  if (semMatricula.length) {
+    resumo.push(``, `${semMatricula.length} linha(s) com matrícula e sem nome serão ignoradas:`,
+      `   ${semMatricula.slice(0, 6).join(' · ')}${semMatricula.length > 6 ? ' …' : ''}`);
+  }
+  if (foraDaBD.length) {
+    resumo.push(``, `${foraDaBD.length} matrícula(s) repetida(s) — vale a primeira:`,
+      ...foraDaBD.slice(0, 6).map((x) => `   ${x}`));
+  }
+  if (saem.length) {
+    resumo.push(``, `Saem: ${saem.slice(0, 8).map((m) => naTela.get(m)?.nome || m).join(', ')}`
+      + (saem.length > 8 ? ` e mais ${saem.length - 8}` : ''));
+  }
+  resumo.push(``, `Confirma?`);
+  if (!confirm(resumo.join('\n'))) { escalaMsg('Importação cancelada — nada foi alterado.'); return; }
+
+  // ── Gravação ──────────────────────────────────────────────────────
+  escalaMostrarLoading('Importando a escala preenchida…');
+  const agora = new Date();
+  /* `currentUser` é global solta do app.js: referenciar direto quebra
+     onde ela não existe, e uma importação não pode depender disso. */
+  const autor = (typeof currentUserProfile !== 'undefined' && currentUserProfile?.id)
+    || (typeof currentUser !== 'undefined' && currentUser?.id) || null;
+  const LOTE = 200;
+  const total = doArquivo.size + saem.length + marcacoes.length;
+  let feito = 0;
+  try {
+    /* 1. As pessoas: quem entra e quem fica, com o turno e o horário da
+          planilha. Upsert, não insert: quem já estava recebe o horário
+          novo em vez de duplicar. */
+    const linhas = [...doArquivo.values()].map((p) => ({
+      base, mes, cenario: cen, matricula: p.matricula, nome: p.nome,
+      turno: p.turno, entrada_manual: p.entrada || null, saida_manual: p.saida || null,
+      created_by: autor,
+    }));
+    for (let i = 0; i < linhas.length; i += LOTE) {
+      const { error } = await db.from('escala_colaborador')
+        .upsert(linhas.slice(i, i + LOTE), { onConflict: 'base,mes,cenario,matricula' });
+      if (error) throw new Error(error.message);
+      escalaLoadingAtualiza((feito = Math.min(i + LOTE, linhas.length)), total);
+    }
+
+    /* 2. Quem saiu. Os dias vão junto: deixar as marcações de alguém que
+          não está mais na escala cria linha órfã, que reaparece no dia em
+          que a pessoa voltar. */
+    for (const m of saem) {
+      const c = naTela.get(m);
+      if (!c) continue;
+      const alvo = db.from('escala_dia').delete()
+        .eq('base', base).eq('mes', mes).eq('cenario', cen).eq('matricula', c.matricula);
+      const r1 = await alvo;
+      if (r1.error) throw new Error(r1.error.message);
+      const r2 = await db.from('escala_colaborador').delete()
+        .eq('base', base).eq('mes', mes).eq('cenario', cen).eq('matricula', c.matricula);
+      if (r2.error) throw new Error(r2.error.message);
+      for (let d = 1; d <= D; d++) window._escalaDias.delete(`${c.matricula}|${d}`);
+      escalaLoadingAtualiza(++feito, total);
+    }
+
+    /* 3. Os dias de quem ficou. Apaga o mês inteiro de cada um e grava o
+          que a planilha traz — é o que "a planilha é a verdade do mês"
+          significa, e é mais previsível que casar marcação por marcação. */
+    const mats = [...doArquivo.values()].map((p) => p.matricula);
+    for (let i = 0; i < mats.length; i += 50) {
+      const { error } = await db.from('escala_dia').delete()
+        .eq('base', base).eq('mes', mes).eq('cenario', cen).in('matricula', mats.slice(i, i + 50));
+      if (error) throw new Error(error.message);
+    }
+    for (const p of doArquivo.values()) for (let d = 1; d <= D; d++) window._escalaDias.delete(`${p.matricula}|${d}`);
+
+    const payload = [];
+    for (const p of doArquivo.values()) {
+      for (const [d, status] of Object.entries(p.dias)) {
+        payload.push({ base, mes, cenario: cen, matricula: p.matricula, dia: Number(d),
+          status, origem: 'excel', updated_at: agora, updated_by: autor });
+      }
+    }
+    for (let i = 0; i < payload.length; i += LOTE) {
+      const { error } = await db.from('escala_dia')
+        .upsert(payload.slice(i, i + LOTE), { onConflict: 'base,mes,cenario,matricula,dia' });
+      if (error) throw new Error(error.message);
+      escalaLoadingAtualiza(Math.min(feito + i + LOTE, total), total);
+    }
+    payload.forEach((x) => window._escalaDias.set(`${x.matricula}|${x.dia}`, x));
+
+    /* Relê a escala do banco: entraram e saíram pessoas, e redesenhar
+       por cima da lista antiga mostraria uma escala que não existe
+       mais. */
+    window._escalaColabs = await escalaFetchColaboradores(base, mes, 'created_at');
+    escalaGradeAtualiza();
+    escalaMsg(`Importado: ${doArquivo.size} pessoa(s) na escala (${entram.length} nova(s), ${saem.length} removida(s))`
+      + ` e ${payload.length} marcação(ões) do mês.`);
+  } catch (err) {
+    escalaGradeAtualiza();
+    escalaMsg(escalaTraduzirErroBanco(err.message, 'Erro ao importar'), true);
+  }
 }
