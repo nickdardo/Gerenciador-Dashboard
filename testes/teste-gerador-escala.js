@@ -61,6 +61,7 @@ window.adhMonthLabel = (m) => m;
 <select id="gen-mes-select"><option value="2026-11">Novembro</option><option value="2026-12" selected>Dezembro</option></select>
 <div id="gen-mes-origem"></div>
 <script>${AMBIENTE}<\/script>
+<script src="file://${path.join(BASE, 'node_modules', 'xlsx', 'dist', 'xlsx.full.min.js')}"><\/script>
 <script src="file://${path.join(BASE, 'js', 'pages.js')}"><\/script></body></html>`);
 
   const browser = await chromium.launch();
@@ -170,6 +171,73 @@ window.adhMonthLabel = (m) => m;
       });
       eq(r.gravado, 0, 'nada é gravado sem mês definido');
       ok(r.navegou === 'escala', 'e a navegação cai na escala comum, sem fingir dimensionamento');
+    }
+
+    sec('2b. A DESCRIÇÃO da posição sai do arquivo e vira o Grupo');
+    {
+      /* O arquivo do dimensionamento escreve, lado a lado na mesma
+         linha: a quantidade, a função com a carga, e a DESCRIÇÃO —
+         "CENTRAL DE EQUIPAMENTOS - DIESEL", "CONEXÃO HOT", "PÁTIO VIP".
+         É a descrição que distingue 15 operadores de 6H das 06:00 de
+         outros 2 operadores de 6H das 06:00.
+
+         O leitor pegava só a quantidade e a função; a coluna Grupo da
+         escala acabava mostrando o nome da ABA do arquivo (LIDER) para
+         todo mundo, que é informação que a função já dava. */
+      const r = await page.evaluate(async () => {
+        const linha = new Array(40).fill(null);
+        /* Quantidade na coluna 5 (06:00, porque cada coluna são 10
+           minutos a partir de 00:00... aqui basta que o par esteja no
+           formato que o leitor procura). */
+        linha[5] = 1;  linha[6] = 'OPERADOR I,6H';  linha[11] = 'CENTRAL DE EQUIPAMENTOS - DIESEL';
+        const linha2 = new Array(40).fill(null);
+        linha2[5] = 15; linha2[6] = 'OPERADOR I,6H'; linha2[11] = 'CONEXÃO HOT';
+        const linha3 = new Array(40).fill(null);
+        linha3[5] = 1;  linha3[6] = 'OPERADOR II,6H'; linha3[10] = 'PÁTIO VIP';
+        /* E uma sem descrição nenhuma: tem de cair no nome da aba. */
+        const linha4 = new Array(40).fill(null);
+        linha4[5] = 2;  linha4[6] = 'LIDER OP,6H';
+        /* Um número solto entre a função e a descrição não pode custar
+           a descrição: só o par número+rótulo marca o bloco seguinte. */
+        const linha5 = new Array(40).fill(null);
+        linha5[5] = 4;  linha5[6] = 'OPERADOR I,6H'; linha5[8] = 7; linha5[11] = 'CARGA GOLLOG';
+
+        const dados = new Array(99).fill(null).map(() => new Array(40).fill(null));
+        dados.push(linha, linha2, linha3, linha4, linha5);
+        const ws = XLSX.utils.aoa_to_sheet(dados);
+        const wb = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(wb, ws, 'LIDER');
+
+        gRows = genParse(wb);
+        gBase = 'GRU';
+        window.__gravado = [];
+        document.getElementById('gen-mes-select').value = '2026-12';
+        await genGoEscala();
+        return {
+          descricoes: [...new Set(gRows.map((x) => x.descricao))],
+          total: gRows.length,
+          gravado: window.__gravado.map((l) => `${l.funcao}|${l.setor}|${l.qtd}`).sort(),
+        };
+      });
+
+      ok(r.descricoes.includes('CENTRAL DE EQUIPAMENTOS - DIESEL'),
+        'a descrição é lida do arquivo, algumas colunas à direita da função');
+      ok(r.descricoes.includes('CONEXÃO HOT'), 'inclusive quando são várias no mesmo horário');
+      ok(r.descricoes.includes('PÁTIO VIP'),
+        'e quando o arquivo a escreve numa coluna um pouco diferente');
+      eq(r.total, 23, 'cada posição continua sendo uma linha: 1 + 15 + 1 + 2 + 4');
+      ok(r.descricoes.includes('CARGA GOLLOG'),
+        'um número solto no caminho não faz a descrição se perder');
+
+      /* O que vai para o banco: uma linha por descrição, com a
+         quantidade dela — e não um bolo de 16 operadores de 6H. */
+      eq(r.gravado.length, 5, 'cinco pedidos distintos, um por descrição');
+      ok(r.gravado.includes('OPERADOR I|CONEXÃO HOT|15'),
+        'a conexão com os seus 15: ' + JSON.stringify(r.gravado));
+      ok(r.gravado.includes('OPERADOR I|CENTRAL DE EQUIPAMENTOS - DIESEL|1'),
+        'e o diesel com 1, separado, mesmo sendo a mesma função e o mesmo horário');
+      ok(r.gravado.includes('LIDER OP|LIDER|2'),
+        'sem descrição no arquivo, vale o nome da aba — nada fica em branco');
     }
 
     sec('3. Nenhum erro de script');

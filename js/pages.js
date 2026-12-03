@@ -228,8 +228,41 @@ function genParse(wb) {
           const endMin   = startMin + hours*60;
           const entrada  = genFmt(startMin);
           const saida    = genFmt(endMin >= 1440 ? endMin-1440 : endMin);
+          /* A DESCRIÇÃO da posição — "CENTRAL DE EQUIPAMENTOS -
+             DIESEL", "CONEXÃO HOT", "PÁTIO VIP", "QTU/QTA".
+
+             No arquivo ela vem na mesma linha, algumas colunas à
+             direita do par quantidade/função, e é o que diferencia 15
+             operadores de 6H das 06:00 de outros 2 operadores de 6H das
+             06:00: uns estão na conexão, outros na viatura. Era a única
+             coluna do arquivo que não entrava no painel.
+
+             A posição exata varia de arquivo para arquivo, então em vez
+             de fixar um deslocamento varre-se uma janela curta à
+             direita e toma-se o primeiro texto que não seja outro
+             rótulo de posição. Um número encerra a varredura: ali
+             começa o bloco seguinte, e o que vier depois é dele. */
+          let descricao = '';
+          for (let k = c + 2; k <= c + 8 && k < row.length; k++) {
+            const v = row[k];
+            if (v === null || v === undefined || v === '') continue;
+            if (typeof v === 'number') {
+              /* Número seguido de rótulo de função é o bloco seguinte:
+                 pára. Número sozinho é outra coisa qualquer da planilha
+                 (um total, uma contagem solta) e não deve custar a
+                 descrição que vem logo adiante. */
+              const prox = row[k + 1];
+              if (typeof prox === 'string' && /,\s*\d+\s*[Hh]$/.test(String(prox).trim())) break;
+              continue;
+            }
+            const t = String(v).trim();
+            if (!t || /,\s*\d+\s*[Hh]$/.test(t)) break;
+            descricao = t;
+            break;
+          }
           for (let i = 0; i < Math.round(qty); i++) {
-            rows.push({ funcao: fn.trim(), entrada, saida, horario: entrada+' – '+saida, carga: ch.trim(), sheetName });
+            rows.push({ funcao: fn.trim(), entrada, saida, horario: entrada+' – '+saida,
+                        carga: ch.trim(), sheetName, descricao });
           }
         }
       }
@@ -419,10 +452,18 @@ async function genGoEscala() {
   try {
     const grupos = new Map();
     gRows.forEach(r => {
-      const k = `${r.funcao}|${r.horario}|${r.sheetName}`;
+      /* A descrição entra na chave: duas posições de mesma função e
+         mesmo horário em locais diferentes são dois pedidos, não um de
+         quantidade dobrada. É o que o arquivo diz, linha por linha. */
+      const k = `${r.funcao}|${r.horario}|${r.sheetName}|${r.descricao || ''}`;
       if (!grupos.has(k)) {
         grupos.set(k, {
-          base: gBase, mes, setor: r.sheetName, funcao: r.funcao,
+          /* `setor` passa a guardar a descrição da posição, caindo no
+             nome da aba quando o arquivo não trouxer uma. É o campo que
+             a escala mostra na coluna Grupo e que agrupa a grade por
+             local — e "PÁTIO VIP" responde essa pergunta, "LIDER" (o
+             nome da aba) não respondia. */
+          base: gBase, mes, setor: r.descricao || r.sheetName, funcao: r.funcao,
           entrada: r.entrada, saida: r.saida, carga: r.carga, qtd: 0,
           gerado_por: currentUserProfile?.id || currentUser?.id || null,
         });
@@ -492,8 +533,8 @@ function genTimeToMin(t) {
 function genDownload() {
   if (!gRows.length) return;
   const today = new Date().toISOString().slice(0,10);
-  const wsData = [['SETOR','FUNÇÃO','ENTRADA','SAÍDA','HORÁRIO','CARGA']];
-  gRows.forEach(r => wsData.push([r.sheetName,r.funcao,r.entrada,r.saida,r.horario,r.carga]));
+  const wsData = [['SETOR','FUNÇÃO','GRUPO','ENTRADA','SAÍDA','HORÁRIO','CARGA']];
+  gRows.forEach(r => wsData.push([r.sheetName,r.funcao,r.descricao||'',r.entrada,r.saida,r.horario,r.carga]));
   const ws = XLSX.utils.aoa_to_sheet(wsData);
   ws['!cols'] = [{wch:20},{wch:28},{wch:8},{wch:8},{wch:14},{wch:8}];
   const wb = XLSX.utils.book_new();
