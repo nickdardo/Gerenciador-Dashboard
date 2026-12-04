@@ -564,7 +564,10 @@ with zipfile.ZipFile(${JSON.stringify(arq)}) as z:
     const folha = lerZip('xl/worksheets/sheet1.xml');
     const estilos = lerZip('xl/styles.xml');
 
-    ok(/<dxfs count="3">/.test(estilos), 'o arquivo ganha as três cores da tela');
+    ok(/<dxfs count="4">/.test(estilos),
+      'o arquivo ganha as três cores da tela e o filete que separa os locais');
+    ok(/<dxf><border><top style="thin"/.test(estilos),
+      'o filete é só borda: convive com o fundo de sábado e domingo em vez de apagá-lo');
     ok(/FFFCE4C4/.test(estilos) && /FFD9E9F7/.test(estilos) && /FFF9D2D2/.test(estilos),
       'dourado para domingo, azul para sábado, vermelho para feriado');
 
@@ -702,6 +705,66 @@ with zipfile.ZipFile(${JSON.stringify(arq)}) as z:
     const bruno = emps.find((e) => e.name === 'BRUNO LIMA COSTA');
     ok(bruno && bruno.fixed[2] === 'F', 'e a folga de quem foi escrito só pelo nome também');
     eq(cel(lido, 'Rampa', 'D6'), 'TRIAGEM - TERREO', 'o local sobrevive ao recálculo');
+  }
+
+  // ═══════════════════════════════════════════════════════════════════
+  sec('14. A aba RESUMO: gente no posto por local e por dia');
+  {
+    /* O detalhe por local vinha de graça enquanto cada local era um
+       bloco na escala — ao preço de encher a aba de moldura: para 662
+       posições, mais linha de total do que linha de posição. O resumo
+       devolve o detalhe num lugar onde ele cabe: uma tela que responde
+       "quantos tenho na CONEXÃO HOT no dia 12?".
+
+       Tudo por fórmula, porque a planilha é preenchida à mão: um
+       resumo de números fixos estaria errado na primeira folga
+       digitada. */
+    const pos = (local, ent, sai, q) => Array.from({ length: q }, () => ({
+      posicao: true, mat: null, funcao: 'ASA', grupo: local,
+      entrada: ent, saida: sai, chPlanejada: 180 }));
+    const wb = FM.construirLivre({
+      ano: 2027, mes0: 0, base: 'GRU', efetivo: EFETIVO, linhasFormula: 0,
+      abas: [{ nome: 'Rampa', titulo: 'Rampa', grupos: [
+        { nome: 'ASA — 00:00 ÀS 06:00 · 5 posições em 2 locais', pessoas: [
+          ...pos('BOLSÃO DE CARGA', '00:00', '06:00', 2),
+          ...pos('TRIAGEM - LOCAL L1 / L2', '00:00', '06:00', 3),
+        ] },
+        { nome: 'ASA — 19:00 ÀS 01:00 · 2 posições', pessoas: pos('CONEXÃO HOT', '19:00', '01:00', 2) },
+      ] }],
+    });
+
+    const rs = wb.Sheets.RESUMO;
+    ok(rs, 'o arquivo ganha a aba RESUMO');
+    eq((rs.A4 || {}).v, 'ABA', 'com a tabela começando na linha 4');
+    eq((rs.C5 || {}).v, 'BOLSÃO DE CARGA', 'uma linha por local');
+    eq((rs.C6 || {}).v, 'TRIAGEM - LOCAL L1 / L2', 'na ordem em que a escala os desenha');
+    eq((rs.C7 || {}).v, 'CONEXÃO HOT', 'inclusive os de outro horário');
+    eq((rs.B7 || {}).v, '19:00 às 01:00', 'com o horário ao lado, que é o que dá sentido ao local');
+    eq((rs.D5 || {}).v, 2, 'e quantas posições o local tem');
+    ok(/TOTAL — Rampa/.test(String((rs.C8 || {}).v || '')), 'depois dos locais, o total da aba');
+
+    /* A conta tem de ser a MESMA da linha TOTAL TRABALHANDO da escala.
+       Dois números para a mesma pergunta seria pior do que nenhum. */
+    ok(/^2-SUMPRODUCT\(COUNTIF\('Rampa'!H\d+:H\d+,\{"F";"FA";"L";"K";"AF";"CH"\}\)\)$/
+      .test(String((rs.E5 || {}).f || '')),
+      'a conta do dia é posições menos quem não está no posto: ' + ((rs.E5 || {}).f || '(vazio)'));
+    ok(/^SUM\(E5:E7\)$/.test(String((rs.E8 || {}).f || '')),
+      'e o total da aba soma as próprias linhas, em vez de recontar');
+
+    const freeze = rs['!freeze'] || {};
+    eq(freeze.xSplit, 4, 'o painel congela as quatro colunas de identidade, não as sete da escala');
+
+    /* E o número tem de bater de verdade, com fórmula viva. */
+    const buf = preencherERecalcular(wb, [
+      ['Rampa', 'H6', "'F'"], ['Rampa', 'H7', "'F'"],   // os dois do bolsão folgam no dia 1
+      ['Rampa', 'I8', "'L'"],                            // um da triagem, de férias no dia 2
+    ], 'resumo');
+    const lido = XLSX.read(buf, { type: 'buffer' });
+    const v = (ref) => (lido.Sheets.RESUMO[ref] || {}).v;
+    eq(v('E5'), 0, 'no dia em que os dois do bolsão folgam, o bolsão fica zerado');
+    eq(v('F6'), 2, 'férias também tiram do posto: a triagem cai de 3 para 2');
+    eq(v('E8'), 5, 'o total da aba acompanha: 0 + 3 + 2');
+    eq(v('F8'), 6, 'e no dia seguinte, 2 + 2 + 2');
   }
 
   limpar();

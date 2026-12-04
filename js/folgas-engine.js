@@ -1668,17 +1668,26 @@
     { nome: 'fer', cor: 'FFF9D2D2' },   // feriado, vermelho
   ];
 
+  /* O filete que separa um local do outro dentro do bloco.
+
+     É o último dxf da lista, e carrega SÓ borda: regras de formatação
+     condicional se acumulam quando não brigam, então a linha de
+     separação convive com o fundo de sábado, domingo e feriado em vez
+     de apagá-lo. */
+  const DXF_SEPARADOR = '<dxf><border><top style="thin"><color rgb="FF9AA3AE"/></top></border></dxf>';
+  const N_DXFS = DXF_FDS.length + 1;
+
   function blocoDxfs(xml) {
     const dxfs = DXF_FDS.map((d) =>
       `<dxf><fill><patternFill patternType="solid"><fgColor rgb="${d.cor}"/>`
-      + `<bgColor rgb="${d.cor}"/></patternFill></fill></dxf>`).join('');
-    const novo = `<dxfs count="${DXF_FDS.length}">${dxfs}</dxfs>`;
+      + `<bgColor rgb="${d.cor}"/></patternFill></fill></dxf>`).join('') + DXF_SEPARADOR;
+    const novo = `<dxfs count="${N_DXFS}">${dxfs}</dxfs>`;
     if (/<dxfs[^>]*\/>/.test(xml)) return xml.replace(/<dxfs[^>]*\/>/, novo);
     if (/<dxfs[^>]*>[\s\S]*?<\/dxfs>/.test(xml)) {
       /* Já havia dxfs: os nossos entram no FIM e os índices saem daí.
          Reescrever os de alguém mais apagaria formatação existente. */
       const m = /<dxfs count="(\d+)">([\s\S]*?)<\/dxfs>/.exec(xml);
-      if (m) return xml.replace(m[0], `<dxfs count="${Number(m[1]) + DXF_FDS.length}">${m[2]}${dxfs}</dxfs>`);
+      if (m) return xml.replace(m[0], `<dxfs count="${Number(m[1]) + N_DXFS}">${m[2]}${dxfs}</dxfs>`);
     }
     return xml.replace('</styleSheet>', `${novo}</styleSheet>`);
   }
@@ -1719,6 +1728,21 @@
         + `</conditionalFormatting>`;
     });
     for (const t of cfg.trabalhando || []) out += regraEscala(`${t.inicio}:${t.fim}`, t.posicoes, prio++);
+
+    /* O filete entre locais.
+
+       Uma regra só para a folha inteira, por fórmula: pinta a borda de
+       cima sempre que o local da linha for diferente do da linha
+       acima. Marcar linha a linha daria uma regra por local — centenas
+       num arquivo da GRU — e o Excel começa a engasgar bem antes
+       disso. */
+    if (cfg.separadores && cfg.separadores.length && cfg.colSeparador) {
+      const col = cfg.colSeparador;
+      out += `<conditionalFormatting sqref="A${cfg.de}:${cfg.ultimaColuna || 'AZ'}${cfg.ate}">`
+        + `<cfRule type="expression" dxfId="${dxf0 + DXF_FDS.length}" priority="${prio++}">`
+        + `<formula>AND($${col}${cfg.de}&lt;&gt;"",$${col}${cfg.de}&lt;&gt;$${col}${cfg.de - 1})</formula>`
+        + `</cfRule></conditionalFormatting>`;
+    }
     if (!out) return xml;
     /* Pelo esquema do OOXML, conditionalFormatting vem depois de
        sheetData e ANTES de ignoredErrors. Fora de ordem, o Excel recusa

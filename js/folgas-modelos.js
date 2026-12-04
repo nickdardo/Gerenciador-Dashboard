@@ -78,6 +78,14 @@
     return s;
   }
 
+  /* Quem NÃO está no posto. A escala e a aba RESUMO contam a mesma
+     coisa, então a lista é uma só: duas listas que divergissem dariam
+     dois números para a mesma pergunta. Curso conta como dia
+     trabalhado para a meta de folgas da pessoa, mas quem está em curso
+     não está cobrindo a operação — e é a operação que estas contas
+     medem. */
+  const AUSENTES = ['F', 'FA', 'L', 'K', 'AF', 'CH'];
+
   const COL_CH = 50;        // a tabela de CH mora longe da grade, à direita
   /* Zero desde que as colunas do mês anterior saíram da planilha. Fica
      exportado porque chamadores antigos o consultam para dimensionar o
@@ -317,7 +325,7 @@
        engolindo as pessoas abaixo delas. "TOTAL" é o prefixo que ele já
        ignora — é assim que as planilhas da operação sempre fecharam
        blocos. */
-    const AUSENTES = ['F', 'FA', 'L', 'K', 'AF', 'CH'];
+
     const linhasTrabalhando = [];
     const faixa = (c, r0, r1) => `${colLetra(c)}${r0}:${colLetra(c)}${r1}`;
     function resumo(rotulo, r0, r1, quantas) {
@@ -351,10 +359,31 @@
     }
 
     const blocos = [];                            // [r0, r1] de cada grupo
+    /* Onde cada LOCAL começa e termina dentro do bloco.
+
+       Serve a duas coisas: o filete que separa um local do outro na
+       própria escala, e a aba RESUMO, que conta a gente no posto por
+       local e precisa saber exatamente que linhas somar. */
+    const trechos = [];
+    const separadores = [];
     for (const g of grupos) {
       if (g.nome) { set(r, 1, g.nome); r++; }
       const r0Grupo = r;
+      let localAtual = null, inicioLocal = r, horarioLocal = null;
+      const fechaTrecho = (fim) => {
+        if (localAtual === null || fim < inicioLocal) return;
+        trechos.push({ bloco: g.nome || '', local: localAtual, r0: inicioLocal, r1: fim,
+          qtd: fim - inicioLocal + 1, entrada: (horarioLocal || {}).entrada || '',
+          saida: (horarioLocal || {}).saida || '' });
+      };
       for (const p of g.pessoas) {
+        const localDaLinha = String(p.grupo || '').trim();
+        if (localAtual === null) { localAtual = localDaLinha; inicioLocal = r; horarioLocal = p; }
+        else if (localDaLinha !== localAtual) {
+          fechaTrecho(r - 1);
+          separadores.push(r);                    // primeira linha do local seguinte
+          localAtual = localDaLinha; inicioLocal = r; horarioLocal = p;
+        }
         /* A linha de POSIÇÃO.
 
            Ela vem da escala online: o dimensionamento já disse que
@@ -419,6 +448,7 @@
         }
         r++;
       }
+      fechaTrecho(r - 1);
       if (r > r0Grupo) { blocos.push([r0Grupo, r - 1]); resumo('', r0Grupo, r - 1, r - r0Grupo); }
       r++;                                        // uma linha de respiro
     }
@@ -467,8 +497,10 @@
     if (exemplo) r += 40;
 
     return { celulas, datas, horas, formulas, ultimaLinha: r, ultimaColuna: COL_CH + 2, L,
+      trechos, colGrupo: C_GRUPO, diaIni: C0, diaFim: FIM_MES,
       cores: { colunas: colunasCor, trabalhando: linhasTrabalhando, primeiraLinha: LINHA_DATA + 1,
-        diaIni: C0, diaFim: FIM_MES } };
+        diaIni: C0, diaFim: FIM_MES, separadores, colSeparador: colLetra(C_GRUPO),
+        ultimaColuna: colLetra(C_CONF) } };
   }
 
   /* ------------------------------------------------------------ aba BD -- */
@@ -906,6 +938,120 @@
        que sabe escrevê-las: o SheetJS não emite formatação
        condicional nenhuma. */
     ws._cores = aba.cores;
+    ws._trechos = aba.trechos;
+    return ws;
+  }
+
+  /* ------------------------------------------------------- aba RESUMO -- */
+
+  /* Gente no posto por LOCAL e por DIA.
+
+     O detalhe por local vinha de graça enquanto cada local era um bloco
+     na escala, ao preço de encher a aba de moldura. Aqui ele fica
+     melhor: uma tela só responde "quantos vou ter na CONEXÃO HOT no dia
+     12?", sem descer 600 linhas, e a escala volta a ser escala.
+
+     Tudo por fórmula, apontando para as linhas de onde o local mora.
+     Isso importa: a planilha é feita para ser preenchida à mão, e um
+     resumo com números fixos estaria errado no instante seguinte à
+     primeira folga digitada. */
+  function folhaResumo({ ano, mes0, base, abas, feriados }) {
+    const D = diasNoMes(ano, mes0);
+    const prim = new Date(Date.UTC(ano, mes0, 1));
+    const fer = new Set(feriados || []);
+    const COL0 = 5;                                // 1º dia do mês
+    const celulas = [], datas = [], formulas = [];
+    const colunasCor = { sab: [], dom: [], fer: [] };
+    const linhasTrabalhando = [];
+    const set = (r, c, v) => { celulas.push([r, c, v]); };
+
+    set(1, 1, 'RESUMO POR LOCAL');
+    set(2, 1, `${base ? base + ' · ' : ''}${MESES[mes0]} de ${ano} · gente no posto por dia`);
+    set(4, 1, 'ABA'); set(4, 2, 'HORÁRIO'); set(4, 3, 'LOCAL'); set(4, 4, 'POSIÇÕES');
+    for (let d = 0; d < D; d++) {
+      const dia = new Date(Date.UTC(ano, mes0, d + 1));
+      datas.push([4, COL0 + d]);
+      /* Serial, não objeto Date: convertendo o objeto, o SheetJS usa o
+         fuso da máquina e a data sai com uma fração de dia colada nela
+         — 46387,87 em vez de 46387, e o Excel mostra a véspera às 21h.
+         A escala já grava assim; o resumo faz igual. */
+      set(4, COL0 + d, serialDe(ano, mes0, d + 1));
+      const iso = `${ano}-${String(mes0 + 1).padStart(2, '0')}-${String(d + 1).padStart(2, '0')}`;
+      const dow = dia.getUTCDay();
+      if (fer.has(iso) || fer.has(d + 1)) colunasCor.fer.push(COL0 + d);
+      else if (dow === 0) colunasCor.dom.push(COL0 + d);
+      else if (dow === 6) colunasCor.sab.push(COL0 + d);
+    }
+
+    /* A mesma conta da linha TOTAL TRABALHANDO da escala, para os dois
+       números nunca discordarem: posições menos quem não está no posto. */
+    const ausentes = `{${AUSENTES.map((c) => `"${c}"`).join(';')}}`;
+    const conta = (aba, r0, r1, col, qtd) =>
+      `${qtd}-SUMPRODUCT(COUNTIF('${aba}'!${colLetra(col)}${r0}:${colLetra(col)}${r1},${ausentes}))`;
+
+    let r = 5;
+    const linhasDaAba = [];
+    for (const { nome, trechos, diaIni } of abas) {
+      if (!trechos || !trechos.length) continue;
+      const r0Aba = r;
+      for (const t of trechos) {
+        set(r, 1, nome);
+        set(r, 2, t.entrada ? `${t.entrada} às ${t.saida || '--:--'}` : '');
+        set(r, 3, t.local || '(sem local)');
+        set(r, 4, t.qtd);
+        linhasTrabalhando.push({ linha: r, posicoes: t.qtd });
+        for (let d = 0; d < D; d++) {
+          formulas.push([r, COL0 + d, conta(nome, t.r0, t.r1, diaIni + d, t.qtd)]);
+        }
+        r++;
+      }
+      /* O total da aba vem da soma das suas próprias linhas: se uma
+         conta de local mudar, esta muda junto, sem recontar nada. */
+      if (r > r0Aba) {
+        const posicoes = trechos.reduce((n, t) => n + t.qtd, 0);
+        set(r, 1, nome); set(r, 3, `TOTAL — ${nome}`); set(r, 4, posicoes);
+        linhasTrabalhando.push({ linha: r, posicoes });
+        for (let d = 0; d < D; d++) {
+          formulas.push([r, COL0 + d, `SUM(${colLetra(COL0 + d)}${r0Aba}:${colLetra(COL0 + d)}${r - 1})`]);
+        }
+        linhasDaAba.push(r);
+        r++;
+        r++;                                       // respiro entre abas
+      }
+    }
+
+    if (linhasDaAba.length > 1) {
+      set(r, 3, 'TOTAL GERAL');
+      const posicoes = abas.reduce((n, a) => n + (a.trechos || []).reduce((m, t) => m + t.qtd, 0), 0);
+      set(r, 4, posicoes);
+      linhasTrabalhando.push({ linha: r, posicoes });
+      for (let d = 0; d < D; d++) {
+        const alvo = linhasDaAba.map((l) => `${colLetra(COL0 + d)}${l}`).join(',');
+        formulas.push([r, COL0 + d, `SUM(${alvo})`]);
+      }
+      r++;
+    }
+
+    const ultimaColuna = COL0 + D - 1;
+    const matriz = [];
+    for (const [lr, lc, v] of celulas) {
+      while (matriz.length < lr) matriz.push([]);
+      const linha = matriz[lr - 1];
+      while (linha.length < lc) linha.push(null);
+      linha[lc - 1] = v;
+    }
+    while (matriz.length < r) matriz.push([]);
+    const ws = XLSX.utils.aoa_to_sheet(matriz);
+    for (const [lr, lc] of datas) { const cel = ws[ref(lr, lc)]; if (cel) cel.z = 'dd/mm'; }
+    for (const [lr, lc, f] of formulas) ws[ref(lr, lc)] = { t: 's', f, v: '' };
+    const cols = new Array(ultimaColuna).fill(null).map(() => ({ wch: 4.5 }));
+    cols[0] = { wch: 22 }; cols[1] = { wch: 15 }; cols[2] = { wch: 30 }; cols[3] = { wch: 9 };
+    ws['!cols'] = cols;
+    ws['!freeze'] = { xSplit: 4, ySplit: 4 };
+    ws._cores = {
+      colunas: colunasCor, trabalhando: linhasTrabalhando,
+      primeiraLinha: 5, diaIni: COL0, diaFim: ultimaColuna,
+    };
     return ws;
   }
 
@@ -991,6 +1137,22 @@
       });
       XLSX.utils.book_append_sheet(wb, folhaDe(aba), nome);
     }
+    /* A aba RESUMO vem depois das escalas e antes da BD: é leitura, não
+       preenchimento, e quem abre o arquivo abre para preencher. Só faz
+       sentido quando há local declarado — num modelo sem dimensionamento
+       ela seria uma linha por horário repetindo o que a escala já diz. */
+    const comLocal = nomesFinais
+      .map((nome) => ({ nome, trechos: (wb.Sheets[nome]._trechos || []).filter((t) => t.local),
+        diaIni: (wb.Sheets[nome]._cores || {}).diaIni || 8 }))
+      .filter((a) => a.trechos.length);
+    if (comLocal.length) {
+      XLSX.utils.book_append_sheet(wb, folhaResumo({
+        ano, mes0, base, abas: comLocal,
+        feriados: feriados || feriadosDoMes(ano, mes0).map((f) => f.dia),
+      }), 'RESUMO');
+      nomesFinais.push('RESUMO');
+    }
+
     /* Só as abas de escala ganham painel congelado; a BD e as
        instruções não têm 38 colunas de dia para esconder nada. */
     wb._abasEscala = nomesFinais;
@@ -1026,7 +1188,15 @@
       : (typeof window !== 'undefined' ? window.FolgaEngine : null);
     if (!E || typeof E.finalizarXlsx !== 'function') { XLSX.writeFile(wb, nome); return; }
     const paineis = {};
-    for (const aba of abasDaEscala || []) paineis[aba] = CANTO_CONGELADO;
+    /* O RESUMO tem quatro colunas de identidade, não sete: congelar na
+       H deixaria metade da tabela presa. O canto sai do que a própria
+       folha declarou. */
+    for (const aba of abasDaEscala || []) {
+      const ws = wb.Sheets[aba];
+      paineis[aba] = (ws && ws['!freeze'])
+        ? colLetra((ws['!freeze'].xSplit || 0) + 1) + ((ws['!freeze'].ySplit || 0) + 1)
+        : CANTO_CONGELADO;
+    }
     const cores = coresDoWorkbook(wb, abasDaEscala);
     try {
       const bytes = await E.finalizarXlsx(XLSX.write(wb, { bookType: 'xlsx', type: 'array' }), { paineis, cores });
@@ -1058,6 +1228,8 @@
           fer: c.colunas.fer.map(colLetra),
         },
         de: c.primeiraLinha, ate,
+        separadores: c.separadores || [], colSeparador: c.colSeparador || '',
+        ultimaColuna: c.ultimaColuna || '',
         trabalhando: c.trabalhando.map((t) => ({
           inicio: `${colLetra(c.diaIni)}${t.linha}`, fim: `${colLetra(c.diaFim)}${t.linha}`,
           posicoes: t.posicoes,

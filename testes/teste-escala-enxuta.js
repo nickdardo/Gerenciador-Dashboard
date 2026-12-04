@@ -1181,9 +1181,11 @@ function paginaDeTeste() {
       /* O tingimento do feriado e do domingo precisa existir também na
          linha de vaga, senão as colunas deixam de se corresponder. */
       const linhaVaga = r.slice(posVaga, r.indexOf('</tr>', posVaga));
-      ok(/class="cel fer"/.test(linhaVaga),
+      /* A classe pode trazer marcas adicionais — o fim de semana, por
+         exemplo —, mas o tingimento do dia tem de ser o mesmo. */
+      ok(/class="cel fer[ "]/.test(linhaVaga),
         'a célula do feriado na linha de vaga tem a mesma classe da linha de gente');
-      ok(/class="cel dom"/.test(linhaVaga) && /class="cel sab"/.test(linhaVaga),
+      ok(/class="cel dom[ "]/.test(linhaVaga) && /class="cel sab[ "]/.test(linhaVaga),
         'domingo e sábado também');
       ok((linhaVaga.match(/class="cel/g) || []).length === 30,
         'uma célula por dia do mês, como qualquer outra linha');
@@ -1381,12 +1383,23 @@ function paginaDeTeste() {
       const pronta = await page.evaluate(() => {
         window._escalaColabs = [{ matricula: '1', nome: 'OK', ch_manual: 180, entrada_manual: '06:00' }];
         window.eoColabs = new Map([['1', { nome: 'OK', funcao: 'ASG LIMPEZA I', ch: 180, station: 'GRU' }]]);
-        // Meta de folgas de CH 180 em 30 dias, cumprida sem emendar nem
-        // repetir domingo.
-        const meta = escalaMetaFolgasDoColab(180, 30);
+        /* A meta tem de ser pedida do mesmo jeito que a tela pede —
+           com ano e mês —, senão o teste bate contra um número que o
+           painel não usa: no 5x2 a meta sai do calendário, não da CH. */
+        const [ano, mesNum] = String(window._escalaMes).split('-').map(Number);
+        const meta = escalaMetaFolgasDoColab(180, 30, ano, mesNum);
+        /* Folgas que cumprem a meta sem emendar duas e sem repetir
+           domingo — as duas coisas que o validador reprova. */
         const dias = new Map();
-        let posto = 0;
-        for (let d = 2; d <= 30 && posto < meta; d += 3) { dias.set(`1|${d}`, { status: 'F' }); posto++; }
+        let posto = 0, domingos = 0, ultimo = -9;
+        for (let d = 1; d <= 30 && posto < meta; d++) {
+          if (d - ultimo < 2) continue;
+          const ehDomingo = new Date(ano, mesNum - 1, d).getDay() === 0;
+          if (ehDomingo && domingos) continue;
+          dias.set(`1|${d}`, { status: 'F' });
+          if (ehDomingo) domingos++;
+          ultimo = d; posto++;
+        }
         window._escalaDias = dias;
         const c = escalaConferir();
         return { pronta: c.pronta, meta, postas: posto, pend: c.pendencias.map((p) => p.tipo) };
@@ -2253,6 +2266,157 @@ function paginaDeTeste() {
          que o arquivo lista as posições, e é o que a alocação decidiu. */
       ok(r.deCadaUm.join(' · ') === '160590=TRIAGEM - TERREO · 160980=TRIAGEM - TERREO · 160224=TRIAGEM - G7',
         `cada pessoa recebe o local da posição que ocupa (veio ${r.deCadaUm.join(' · ')})`);
+    }
+
+    sec('8z12. O bloco do Excel é o horário; o local é coluna');
+    {
+      /* Quando o local entrou na identificação da posição, cada local
+         virou um bloco: 2 posições, três linhas de total, uma em
+         branco; 4 posições, três linhas de total, uma em branco. Numa
+         aba de 662 posições sobra mais moldura do que conteúdo.
+
+         Pior que isso era o efeito no motor, que equilibra a cobertura
+         DENTRO do bloco: em blocos de duas posições, "cobertura" não
+         quer dizer nada e as folgas passam a ser decididas de duas em
+         duas. O bloco volta a ser o horário; o local fica na coluna e
+         ganha a aba RESUMO. */
+      const r = await page.evaluate(async () => {
+        window._escalaBase = 'GRU'; window._escalaMes = '2027-01';
+        window._escalaCenario = 'dimensionada';
+        window._escalaFeriados = new Map(); window.eoFeriasAll = [];
+        window._escalaColabs = []; window._escalaDias = new Map();
+        window.eoColabs = new Map();
+        window.escalaFuncaoGrupoDoColab = () => ({ label: 'Auxiliar de Rampa' });
+        window.fgmEfetivoDaBase = async () => ({ pessoas: [
+          { mat: '1001', nome: 'ANA PAULA SOUZA', funcao: 'ASA', ch: 180 }] });
+        /* Mesmo horário, três locais; e um segundo horário com um. */
+        window.escalaMalhaDoDimensionamento = () => new Map([['Auxiliar de Rampa', new Map([
+          ['a', { entrada: '00:00', saida: '06:00', jornada: 6, pedido: 4, extra: 0,
+                  setor: 'TRIAGEM - LOCAL L1 / L2', funcao: 'ASA', funcoes: new Set(['ASA']) }],
+          ['b', { entrada: '00:00', saida: '06:00', jornada: 6, pedido: 2, extra: 0,
+                  setor: 'BOLSÃO DE CARGA', funcao: 'ASA', funcoes: new Set(['ASA']) }],
+          ['c', { entrada: '00:00', saida: '06:00', jornada: 6, pedido: 3, extra: 0,
+                  setor: 'RAMPA', funcao: 'ASA', funcoes: new Set(['ASA']) }],
+          ['d', { entrada: '19:00', saida: '01:00', jornada: 6, pedido: 2, extra: 0,
+                  setor: 'CONEXÃO HOT', funcao: 'ASA', funcoes: new Set(['ASA']) }],
+        ])]]);
+
+        /* Intercepta a gravação para ler o livro em vez de baixá-lo. */
+        let livro = null;
+        const orig = window.FolgaModelos.gravar;
+        window.FolgaModelos.gravar = async (wb) => { livro = wb; };
+        const msgs = []; const origMsg = window.escalaMsg;
+        window.escalaMsg = (t) => msgs.push(String(t));
+        try { await escalaExportarParaPreencher(); }
+        finally { window.FolgaModelos.gravar = orig; window.escalaMsg = origMsg; }
+
+        const ws = livro.Sheets['Auxiliar de Rampa'];
+        const colA = [], colD = [];
+        for (let i = 5; i <= 24; i++) {
+          colA.push(ws['A' + i] ? String(ws['A' + i].v) : '');
+          colD.push(ws['D' + i] ? String(ws['D' + i].v) : '');
+        }
+        return { colA, colD, abas: livro.SheetNames, msg: msgs[msgs.length - 1] || '' };
+      });
+
+      const titulos = r.colA.filter((x) => /ÀS/.test(x));
+      ok(titulos.length === 2,
+        `dois blocos, um por horário — não um por local (vieram ${titulos.length})`);
+      ok(/9 posições em 3 locais/.test(titulos[0] || ''),
+        `o título diz o tamanho do bloco e quantos locais reúne (veio "${titulos[0]}")`);
+
+      const totais = r.colA.filter((x) => /^TOTAL/.test(x));
+      ok(totais.length <= 6,
+        `no máximo três linhas de total por bloco, não três por local (vieram ${totais.length})`);
+
+      /* Os locais ficam na coluna, em ordem estável, agrupados. */
+      const locais = r.colD.filter(Boolean);
+      ok(locais.slice(0, 9).join('|') === [
+        'BOLSÃO DE CARGA', 'BOLSÃO DE CARGA',
+        'RAMPA', 'RAMPA', 'RAMPA',
+        'TRIAGEM - LOCAL L1 / L2', 'TRIAGEM - LOCAL L1 / L2',
+        'TRIAGEM - LOCAL L1 / L2', 'TRIAGEM - LOCAL L1 / L2',
+      ].join('|'), `o local acompanha cada posição, agrupado e em ordem (veio ${locais.slice(0, 9).join(' · ')})`);
+
+      ok(r.abas.includes('RESUMO'), 'e o arquivo traz a aba RESUMO, onde o detalhe por local cabe');
+    }
+
+    sec('8z13. As semanas na grade: filete e cota por semana');
+    {
+      /* O 5x2 é uma regra por semana de segunda a domingo, e a grade é
+         um corredor de 31 colunas iguais: conferir a regra era contar F
+         de sete em sete, no olho, linha por linha.
+
+         Duas marcas resolvem — o filete onde a semana vira e a cota de
+         cada semana ao lado. E a meta de folgas do mês passa a sair do
+         calendário em vez da CH: quem recebia as nove folgas corretas
+         de janeiro aparecia "9/5" em vermelho, acusando erro em quem
+         estava certo. */
+      const r = await page.evaluate(() => {
+        window._escalaBase = 'BEL'; window._escalaMes = '2027-01';
+        window._escalaCenario = 'planejada';
+        window._escalaFeriados = new Map(); window.eoFeriasAll = [];
+        window._escalaAgrupamento = 'funcao'; window._escalaGruposVisiveis = null;
+        window.escalaFuncaoGrupoDoColab = () => ({ label: 'Supervisores' });
+        escalaLimparFiltroDia(true);
+        try { localStorage.setItem('gde_escala_regime_BEL_2027-01_planejada', '5x2'); } catch (_) {}
+
+        window._escalaColabs = [
+          { matricula: '1001', nome: 'CERTO' },
+          { matricula: '1002', nome: 'SEM UMA FOLGA' },
+        ];
+        window.eoColabs = new Map(window._escalaColabs.map((c) => [c.matricula,
+          { nome: c.nome, funcao: 'SUPERVISOR', ch: 210, station: 'BEL' }]));
+        /* Janeiro/2027 começa numa sexta: a 1ª semana tem 3 dias (1 a
+           3) e as outras quatro são inteiras. */
+        const dias = new Map();
+        const põe = (m, lista) => lista.forEach((d) => dias.set(`${m}|${d}`, { status: 'F' }));
+        põe('1001', [2, 4, 5, 11, 12, 18, 19, 25, 26]);   // 1 + 2 + 2 + 2 + 2
+        põe('1002', [2, 4, 5, 11, 12, 18, 25, 26]);       // a 3ª semana com uma só
+        window._escalaDias = dias;
+
+        const html = escalaGradeEnxutaHTML(2027, 1, 31);
+        const linha = (mat) => (html.split(`data-escala-linha="${mat}"`)[1] || '').split('</tr>')[0];
+        const caixas = (mat) => [...linha(mat).matchAll(/sem-caixa([^"]*)"[^>]*>(\d+)</g)]
+          .map((m) => `${m[2]}${/fora/.test(m[1]) ? '!' : ''}${/parcial/.test(m[1]) ? '~' : ''}`);
+        return {
+          certo: caixas('1001'),
+          faltando: caixas('1002'),
+          meta: (linha('1001').match(/(\d+)\/(\d+)</) || []).slice(1).join('/'),
+          /* O domingo fecha a semana, então é a borda DIREITA dele que
+             marca; o dia 31 não ganha filete porque ali quem separa é a
+             borda da tabela. */
+          fimDeSemana: [...html.matchAll(/data-dia="(\d+)"[^>]*class="[^"]*fim-sem/g)].map((m) => Number(m[1])),
+          fimSemClasse: [...linha('1001').matchAll(/class="cel[^"]*fim-sem[^"]*" data-mat="1001" data-dia="(\d+)"/g)]
+            .map((m) => Number(m[1])),
+        };
+      });
+
+      ok(r.certo.join(' ') === '1~ 2 2 2 2',
+        `a semana partida pela virada fica neutra e as inteiras mostram a cota (veio ${r.certo.join(' ')})`);
+      ok(r.faltando.join(' ') === '1~ 2 2 1! 2',
+        `e a semana fora da cota é marcada, só ela (veio ${r.faltando.join(' ')})`);
+      ok(r.meta === '9/9',
+        `no 5x2 a meta do mês sai do calendário: 9 folgas em janeiro/2027 (veio ${r.meta})`);
+      ok(r.fimSemClasse.join(',') === '3,10,17,24',
+        `o filete fica na borda do domingo, e não no último dia do mês (veio ${r.fimSemClasse.join(',')})`);
+
+      /* No 6x1 a cota é uma por semana, e a meta volta a sair da CH. */
+      const seis = await page.evaluate(() => {
+        try { localStorage.setItem('gde_escala_regime_BEL_2027-01_planejada', '6x1'); } catch (_) {}
+        const html = escalaGradeEnxutaHTML(2027, 1, 31);
+        const linha = (html.split('data-escala-linha="1001"')[1] || '').split('</tr>')[0];
+        const r2 = {
+          caixas: [...linha.matchAll(/sem-caixa([^"]*)"[^>]*>(\d+)</g)]
+            .map((m) => `${m[2]}${/fora/.test(m[1]) ? '!' : ''}`),
+          meta: (linha.match(/(\d+)\/(\d+)</) || []).slice(1).join('/'),
+        };
+        try { localStorage.setItem('gde_escala_regime_BEL_2027-01_planejada', '5x2'); } catch (_) {}
+        return r2;
+      });
+      ok(seis.caixas.join(' ') === '1 2! 2! 2! 2!',
+        `no 6x1 a cota é uma por semana, e duas passam a ser demais (veio ${seis.caixas.join(' ')})`);
+      ok(seis.meta === '9/5', `e a meta do mês volta a sair da CH (veio ${seis.meta})`);
     }
 
     sec('9. Nenhum erro de script');

@@ -2742,7 +2742,7 @@ function escalaLinhaColabHTML(c, ci, ctx) {
   // Folgas do mês contra a meta da carga horária — evita ter que conferir
   // linha por linha contando F na mão.
   const folgasFeitas = conteudo.filter(i => i.status === 'F' || i.status === 'FA').length;
-  const folgasMeta   = escalaMetaFolgasDoColab(ch, diasNoMes);
+  const folgasMeta   = escalaMetaFolgasDoColab(ch, diasNoMes, ano, mesNum);
   const corFolgas    = folgasFeitas === folgasMeta ? '#5fa87a'
                      : folgasFeitas <  folgasMeta ? '#f6ad55' : '#fc8181';
   const dicaFolgas   = folgasFeitas === folgasMeta ? 'Meta de folgas batida'
@@ -3433,7 +3433,7 @@ function escalaGradeEnxutaHTML(ano, mesNum, diasNoMes) {
     </div>`;
   }
 
-  const NCOLS = 4 + (escalaEhCapacity() ? 1 : 0) + (escalaEhCapacity() && escalaMostrarColunaGrupo() ? 1 : 0) + diasNoMes + 5;
+  const NCOLS = 4 + (escalaEhCapacity() ? 1 : 0) + (escalaEhCapacity() && escalaMostrarColunaGrupo() ? 1 : 0) + diasNoMes + 6;
 
   /* A grade ocupa a tela inteira, seja qual for o monitor.
 
@@ -3461,6 +3461,10 @@ function escalaGradeEnxutaHTML(ano, mesNum, diasNoMes) {
      nenhum, e uma coluna a mais só espremeria os dias. */
   const colHora = escalaEhCapacity();
   const colGrupo = escalaEhCapacity() && escalaMostrarColunaGrupo();
+  const semanas = escalaSemanasDoMes(ano, mesNum, diasNoMes);
+  const fimSemana = escalaDiasDeFimDeSemana(ano, mesNum, diasNoMes);
+  const cotaSemana = escalaCotaSemanal();
+  const sep = (d) => (fimSemana.has(d) ? ' fim-sem' : '');
   /* O local de cada pessoa sai da posição que ela ocupa; a derivação
      corre uma vez por desenho, não uma vez por linha. */
   const setorDe = colGrupo ? escalaSetorPorMatricula(ano, mesNum, diasNoMes) : new Map();
@@ -3476,7 +3480,7 @@ function escalaGradeEnxutaHTML(ano, mesNum, diasNoMes) {
     <colgroup>
       <col class="c-mat"><col class="c-nome"><col class="c-fn">${colGrupo ? '<col class="c-grupo">' : ''}${colHora ? '<col class="c-horario">' : ''}<col class="c-ch">
       ${'<col class="c-dia">'.repeat(diasNoMes)}
-      <col class="c-sel"><col class="c-sel"><col class="c-folgas"><col class="c-hora"><col class="c-hora">
+      <col class="c-sel"><col class="c-sel"><col class="c-folgas"><col class="c-semanas"><col class="c-hora"><col class="c-hora">
     </colgroup>
     <thead><tr>
       <th class="escala-enx-fix col-mat">Matrícula</th>
@@ -3490,12 +3494,13 @@ function escalaGradeEnxutaHTML(ano, mesNum, diasNoMes) {
     const dataISO = `${ano}-${String(mesNum).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
     const feriado = window._escalaFeriados?.get(dataISO);
     const cls = feriado ? ' fer' : dow === 0 ? ' dom' : dow === 6 ? ' sab' : '';
-    html += `<th class="dia${cls}"${feriado ? ` title="${escalaEscapeAttr(feriado.nome)}"` : ''}>
+    html += `<th class="dia${cls}${sep(d)}"${feriado ? ` title="${escalaEscapeAttr(feriado.nome)}"` : ''}>
       <span class="ds">${ESCALA_DIAS_SEMANA[dow].toUpperCase()}</span><span class="dn">${d}</span></th>`;
   }
   html += `<th class="n" title="No máximo 6 dias seguidos trabalhados">6 dias</th>
       <th class="n" title="Exatamente um domingo de folga no mês">Dom.</th>
       <th class="n">Folgas</th>
+      <th class="n" title="Folgas em cada semana de segunda a domingo — ${cotaSemana} por semana no regime ${escalaRegimeFolgas()}">Semanas</th>
       <th class="n">Entrada</th><th class="n">Saída</th>
     </tr></thead><tbody>`;
 
@@ -3592,7 +3597,7 @@ function escalaGradeEnxutaHTML(ano, mesNum, diasNoMes) {
         /* O dia mais fraco do bloco é o que interessa achar de relance —
            é onde a cobertura quebra primeiro. */
         const marca = (n === menor && menor !== maior) ? ' magro' : '';
-        celulas += `<td class="cel${cls} escala-cob-cel${marca}" style="border:${BORDA}"`
+        celulas += `<td class="cel${cls} escala-cob-cel${marca}${sep(d)}" style="border:${BORDA}"`
           + ` title="${n} de ${total} trabalhando no dia ${d}`
           + `${vazias.length ? ` (${vazias.length} ainda sem colaborador)` : ''}">${n}</td>`;
       }
@@ -3607,6 +3612,7 @@ function escalaGradeEnxutaHTML(ano, mesNum, diasNoMes) {
         <td class="n sel" style="border:${BORDA}"></td>
         <td class="n sel" style="border:${BORDA}"></td>
         <td class="n cont" style="border:${BORDA}" title="menor e maior cobertura do mês">${menor}–${maior}</td>
+        <td class="n semanas" style="border:${BORDA}"></td>
         <td class="n hora" style="border:${BORDA}"></td>
         <td class="n hora" style="border:${BORDA}"></td>
       </tr>`;
@@ -3653,7 +3659,7 @@ function escalaGradeEnxutaHTML(ano, mesNum, diasNoMes) {
             /* A folga projetada da posição vazia aparece esmaecida: é
                previsão, não lançamento de ninguém, e quem olha precisa
                ver a diferença sem precisar perguntar. */
-            dias += `<td class="cel${cls}${st ? ' escala-cel-projetada' : ''}" style="border:${BORDA}"`
+            dias += `<td class="cel${cls}${st ? ' escala-cel-projetada' : ''}${sep(d)}" style="border:${BORDA}"`
               + ` title="${escalaEscapeAttr(st ? `Folga projetada para esta posição no dia ${d}` : (fer ? fer.nome : ''))}">${st}</td>`;
           }
           return dias;
@@ -3661,6 +3667,7 @@ function escalaGradeEnxutaHTML(ano, mesNum, diasNoMes) {
         <td class="n sel" style="border:${BORDA}"></td>
         <td class="n sel" style="border:${BORDA}"></td>
         <td class="n cont" style="border:${BORDA}"></td>
+        <td class="n semanas" style="border:${BORDA}"></td>
         <td class="n hora" style="border:${BORDA}">${escalaEscapeAttr(v.entrada || '--:--')}</td>
         <td class="n hora" style="border:${BORDA}">${escalaEscapeAttr(v.saida || '--:--')}</td>
       </tr>`;
@@ -3681,7 +3688,7 @@ function escalaGradeEnxutaHTML(ano, mesNum, diasNoMes) {
       }
       const r = escalaValidarRegrasFolga(folgasDias, ano, mesNum, diasNoMes, agrupadas);
       const feitas = conteudo.filter((x) => x.status === 'F' || x.status === 'FA').length;
-      const meta = escalaMetaFolgasDoColab(ch, diasNoMes);
+      const meta = escalaMetaFolgasDoColab(ch, diasNoMes, ano, mesNum);
 
       const seqOk = r.maxSequencia <= 6;
       const domOk = r.domingos === 1;
@@ -3715,15 +3722,31 @@ function escalaGradeEnxutaHTML(ano, mesNum, diasNoMes) {
         const feriado = window._escalaFeriados?.get(dataISO);
         const cls = feriado ? ' fer' : dow === 0 ? ' dom' : dow === 6 ? ' sab' : '';
         const editavel = item.editavel && !travada;
-        html += `<td class="cel${cls}" data-mat="${c.matricula}" data-dia="${d}" style="border:${BORDA}"
+        html += `<td class="cel${cls}${sep(d)}" data-mat="${c.matricula}" data-dia="${d}" style="border:${BORDA}"
           ${editavel ? `onclick="escalaSelecionarCelula('${c.matricula}',${d},this)"` : ''}
           title="${escalaEscapeAttr(feriado ? feriado.nome : (item.detalhe || ''))}">${escalaCelHTML(item)}</td>`;
       }
+
+      /* A cota de cada semana, lida da própria linha. Conta F e FA:
+         folga agrupada é folga, e quem olha quer saber quantos dias a
+         pessoa teve de descanso naquela semana. */
+      const caixas = semanas.map((sm) => {
+        let n = 0;
+        for (let d = sm.ini; d <= sm.fim; d++) {
+          const st = (conteudo[d - 1] || {}).status;
+          if (st === 'F' || st === 'FA') n++;
+        }
+        const fora = sm.completa && n !== cotaSemana;
+        return `<span class="sem-caixa${fora ? ' fora' : ''}${sm.completa ? '' : ' parcial'}"
+          title="Dias ${sm.ini} a ${sm.fim}: ${n} folga${n === 1 ? '' : 's'}${
+            sm.completa ? ` (a regra pede ${cotaSemana})` : ' — semana partida pela virada do mês'}">${n}</span>`;
+      }).join('');
 
       html += `<td class="n sel ${seqOk ? 'ok' : 'nao'}" style="border:${BORDA}" title="${r.maxSequencia} dia(s) seguidos trabalhados">${escalaMarcaRegra(seqOk)}</td>
         <td class="n sel ${domOk ? 'ok' : 'nao'}" style="border:${BORDA}" title="${r.domingos} domingo(s) de folga">${escalaMarcaRegra(domOk)}</td>
         <td class="n cont ${feitas === meta ? 'ok' : feitas < meta ? 'falta' : 'sobra'}" style="border:${BORDA}"
           title="${feitas} de ${meta} folgas">${feitas}/${meta}</td>
+        <td class="n semanas" style="border:${BORDA}">${caixas}</td>
         <td class="n hora" style="border:${BORDA}">${escalaEscapeAttr(entrada || '--:--')}</td>
         <td class="n hora" style="border:${BORDA}">${escalaEscapeAttr(saida || '--:--')}</td>
       </tr>`;
@@ -4916,7 +4939,7 @@ function escalaConferir() {
     }
     const r = escalaValidarRegrasFolga(diasFolga, ano, mesNum, D, agrupadas);
     const ch = window.eoColabs?.get(c.matricula)?.ch || c.ch_manual || '';
-    const meta = escalaMetaFolgasDoColab(ch, D);
+    const meta = escalaMetaFolgasDoColab(ch, D, ano, mesNum);
     const feitas = diasFolga.size;
 
     /* Os nomes e as direções saem de escalaValidarRegrasFolga, que é o
@@ -5842,7 +5865,27 @@ function escalaSaidaCalculada(entrada, ch) {
 // A distribuição continua respeitando o máximo de 6 dias seguidos
 // trabalhando antes de uma folga (podendo ser menos: 3x1, 4x1, 5x1 também
 // valem), isso fica a cargo de quem monta a sequência (escalaGerarFolgasAuto).
-function escalaMetaFolgasDoColab(ch, diasNoMes) {
+function escalaMetaFolgasDoColab(ch, diasNoMes, ano, mesNum) {
+  /* No 5x2 a meta não vem da CH: vem do calendário.
+
+     A regra é por semana de segunda a domingo — duas folgas em cada —,
+     então o mês vale o que as suas semanas somam. Deixar a meta antiga
+     aqui tinha um efeito ruim e silencioso: quem recebia as nove
+     folgas corretas de janeiro aparecia "9/5" em vermelho, como se
+     tivesse folga demais. A tela acusaria erro justamente em quem está
+     certo, e é assim que se perde a confiança num indicador.
+
+     A semana partida pela virada do mês entra proporcional: três dias
+     de semana valem uma folga, não duas. */
+  if (typeof escalaRegimeFolgas === 'function' && escalaRegimeFolgas() === '5x2'
+      && ano && mesNum) {
+    const cota = escalaCotaSemanal();
+    return escalaSemanasDoMes(ano, mesNum, diasNoMes).reduce((n, s) => {
+      const dias = s.fim - s.ini + 1;
+      return n + (s.completa ? cota : Math.round(cota * dias / 7));
+    }, 0);
+  }
+
   // Piso de descanso semanal: ninguém pode ficar com menos de uma folga por
   // semana, seja qual for a CH. É rede de segurança — se amanhã entrar uma
   // carga horária nova na tabela com o teto errado, o pior que acontece é a
@@ -7206,7 +7249,7 @@ function escalaExportarExcel() {
     linhas.push([
       c.matricula, c.nome || '', info?.funcao || c.funcao_manual || '',
       escalaSetorDoTurno(entrada), entrada, escalaSaidaCalculada(entrada, ch) || '',
-      ch, escalaMetaFolgasDoColab(ch, diasNoMes), ...celulas,
+      ch, escalaMetaFolgasDoColab(ch, diasNoMes, ano, mesNum), ...celulas,
     ]);
   });
 
@@ -7721,7 +7764,7 @@ function escalaAplicarFiltroSituacao(colabs, ano, mesNum, diasNoMes) {
   const folgasDe = (c) => escalaConteudoDoMes(c, ano, mesNum, diasNoMes)
     .filter(i => i.status === 'F' || i.status === 'FA').length;
   const metaDe = (c) => escalaMetaFolgasDoColab(
-    window.eoColabs?.get(c.matricula)?.ch || c.ch_manual, diasNoMes);
+    window.eoColabs?.get(c.matricula)?.ch || c.ch_manual, diasNoMes, ano, mesNum);
 
   switch (filtro) {
     case 'ferias':        return colabs.filter(deFerias);
@@ -7765,7 +7808,7 @@ function escalaAplicarFiltroSituacao(colabs, ano, mesNum, diasNoMes) {
   const folgasDe = (c) => escalaConteudoDoMes(c, ano, mesNum, diasNoMes)
     .filter(i => i.status === 'F' || i.status === 'FA').length;
   const metaDe = (c) => escalaMetaFolgasDoColab(
-    window.eoColabs?.get(c.matricula)?.ch || c.ch_manual, diasNoMes);
+    window.eoColabs?.get(c.matricula)?.ch || c.ch_manual, diasNoMes, ano, mesNum);
 
   switch (filtro) {
     case 'ferias':        return colabs.filter(temFerias);
@@ -7804,6 +7847,50 @@ function escalaAplicarFiltroSituacao(colabs, ano, mesNum, diasNoMes) {
      Filtro que volta sozinho esconde gente de quem não pediu, e numa
      escala isso é pessoa esquecida.
    ══════════════════════════════════════════════════════ */
+
+/* ══════════════════════════════════════════════════════
+   AS SEMANAS NA GRADE
+
+   O 5x2 é uma regra por SEMANA de segunda a domingo: duas folgas em
+   cada uma. A grade, porém, é um corredor de 31 colunas iguais — para
+   conferir a regra era preciso contar F de sete em sete, no olho,
+   pessoa por pessoa, e é a conferência que mais se faz e mais erra.
+
+   Duas marcas resolvem: um filete vertical onde a semana vira, e uma
+   coluna com a cota de cada semana da pessoa, em vermelho quando foge.
+   A semana que atravessa a virada do mês fica neutra: metade dela
+   pertence ao mês vizinho e cobrar dois ali seria cobrar o impossível.
+   ══════════════════════════════════════════════════════ */
+function escalaSemanasDoMes(ano, mesNum, diasNoMes) {
+  const semanas = [];
+  let ini = 1;
+  for (let d = 1; d <= diasNoMes; d++) {
+    const dow = new Date(ano, mesNum - 1, d).getDay();
+    if (dow === 0 || d === diasNoMes) {            // domingo fecha a semana
+      semanas.push({ ini, fim: d, completa: dow === 0 && (d - ini) === 6 });
+      ini = d + 1;
+    }
+  }
+  return semanas;
+}
+
+/* O ÚLTIMO dia de cada semana — o domingo —, que é onde o filete é
+   desenhado.
+
+   Parece detalhe e não é: na grade, cada célula desenha só a borda da
+   direita e a de baixo (com `!important`, para a malha não sair com
+   2px em cada linha interna). Uma borda à esquerda da segunda-feira
+   seria apagada por essa regra sem deixar rastro. O domingo do fim do
+   mês fica de fora: ali quem separa é a borda da tabela. */
+function escalaDiasDeFimDeSemana(ano, mesNum, diasNoMes) {
+  const fim = new Set();
+  for (const s of escalaSemanasDoMes(ano, mesNum, diasNoMes)) if (s.fim < diasNoMes) fim.add(s.fim);
+  return fim;
+}
+
+function escalaCotaSemanal() {
+  return (typeof escalaRegimeFolgas === 'function' && escalaRegimeFolgas() === '6x1') ? 1 : 2;
+}
 
 function escalaFiltroDia() {
   if (!window._escalaFiltroDia) window._escalaFiltroDia = { dia: null, modo: null };
@@ -8580,7 +8667,7 @@ function escalaAuditarRegras(ano, mesNum, diasNoMes) {
     }
     const v = escalaValidarRegrasFolga(folgas, ano, mesNum, diasNoMes, agrupadas);
     const meta = escalaMetaFolgasDoColab(
-      window.eoColabs?.get(c.matricula)?.ch || c.ch_manual, diasNoMes);
+      window.eoColabs?.get(c.matricula)?.ch || c.ch_manual, diasNoMes, ano, mesNum);
 
     const desteColab = [];
     if (v.maxSequencia > 6) {
@@ -9787,7 +9874,7 @@ function escalaExportarTelaExcel() {
     }
     const r = escalaValidarRegrasFolga(folgasDias, ano, mesNum, D, agrupadas);
     const feitas = conteudo.filter((x) => x.status === 'F' || x.status === 'FA').length;
-    const meta = escalaMetaFolgasDoColab(ch, D);
+    const meta = escalaMetaFolgasDoColab(ch, D, ano, mesNum);
 
     linhas.push([
       /* Matrícula como TEXTO. Como número, o Excel come o zero à esquerda
@@ -9944,12 +10031,44 @@ async function escalaExportarParaPreencher() {
       fila.get(e).push(c);
     }
 
-    const grupos = [];
+    /* O BLOCO da planilha é o HORÁRIO, não o local.
+
+       Quando o local entrou na identificação da posição, cada local
+       virou um bloco seu: quatro posições da triagem, três linhas de
+       total, uma em branco; duas do bolsão, três linhas de total, uma
+       em branco. Numa aba de 662 posições sobrava mais moldura do que
+       conteúdo, e os títulos saíam todos iguais, porque o título diz o
+       horário e quem distinguia era a coluna GRUPO.
+
+       O estrago maior era mecânico. O motor equilibra a cobertura
+       DENTRO do bloco: num bloco de duas posições, "cobertura" não
+       quer dizer nada, a escala de cor pinta 1 de vermelho e 2 de
+       verde, e as folgas passam a ser decididas de dois em dois em vez
+       de olhar as 29 pessoas daquele horário.
+
+       Então as posições do mesmo horário voltam a um bloco só,
+       ordenadas por local, e o local continua inteiro na coluna GRUPO
+       — que é onde ele serve para ler, filtrar e conferir. O detalhe
+       por local, que o bloco dava de graça, passou para a aba RESUMO. */
+    const porHorario = new Map();
     for (const [, h] of malha) {
+      const funcao = h.funcao || [...(h.funcoes || [])][0] || '';
+      const k = `${funcao}|${h.entrada || ''}|${h.saida || ''}`;
+      if (!porHorario.has(k)) porHorario.set(k, { funcao, entrada: h.entrada, saida: h.saida, itens: [] });
+      porHorario.get(k).itens.push(h);
+    }
+
+    const grupos = [];
+    for (const [, bloco] of porHorario) {
+      /* Dentro do bloco, os locais em ordem alfabética e sempre a
+         mesma: duas exportações do mesmo mês têm de sair iguais, senão
+         não dá para comparar uma com a outra. */
+      bloco.itens.sort((a, b) => String(a.setor || '').localeCompare(String(b.setor || ''), 'pt-BR'));
+      const funcao = bloco.funcao;
+      const pessoas = [];
+      for (const h of bloco.itens) {
       const quantas = (h.pedido || 0) + (h.extra || 0);
       if (!quantas) continue;
-      const funcao = h.funcao || [...(h.funcoes || [])][0] || '';
-      const pessoas = [];
       for (let i = 0; i < quantas; i++) {
         const c = (fila.get(h.entrada) || []).shift();
         if (c) comGente++;
@@ -9968,8 +10087,17 @@ async function escalaExportarParaPreencher() {
           chave: `V-${String(++seq).padStart(4, '0')}`,
         });
       }
+      }
+      if (!pessoas.length) continue;
+      /* O título diz o horário, o tamanho do bloco e quantos locais
+         ele reúne — a informação que o leitor precisa antes de descer
+         29 linhas para descobrir. */
+      const locais = new Set(pessoas.map((p) => p.grupo).filter(Boolean));
       grupos.push({
-        nome: `${String(funcao || 'SEM FUNÇÃO').toUpperCase()}${h.entrada ? ` — ${h.entrada} ÀS ${h.saida || '--:--'}` : ''}`,
+        nome: `${String(funcao || 'SEM FUNÇÃO').toUpperCase()}`
+          + `${bloco.entrada ? ` — ${bloco.entrada} ÀS ${bloco.saida || '--:--'}` : ''}`
+          + ` · ${pessoas.length} posiç${pessoas.length === 1 ? 'ão' : 'ões'}`
+          + (locais.size > 1 ? ` em ${locais.size} locais` : ''),
         pessoas,
       });
     }
