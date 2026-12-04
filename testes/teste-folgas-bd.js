@@ -586,6 +586,21 @@ with zipfile.ZipFile(${JSON.stringify(arq)}) as z:
        o GRUPO pede: 4 de 4 é verde e 4 de 20 é vermelho. Uma escala
        pelo mínimo e máximo da própria linha pintaria os dois iguais. */
     ok(/type="colorScale"/.test(folha), 'a linha de quem fica no posto ganha escala de cor');
+
+    /* E ganha ANTES do fundo de fim de semana.
+
+       Quando duas regras alcançam a mesma célula e as duas mexem no
+       preenchimento, o Excel aplica a de menor prioridade e descarta a
+       outra. Com o fundo emitido primeiro, a coluna de sábado, domingo
+       e feriado apagava o calor justamente nos dias em que ele mais
+       importa: a linha ficava com buracos de três em três colunas. */
+    const prioridades = [...folha.matchAll(/<cfRule type="(\w+)"[^>]*priority="(\d+)"/g)]
+      .map((m) => ({ tipo: m[1], prio: Number(m[2]) }));
+    const escala = prioridades.filter((x) => x.tipo === 'colorScale').map((x) => x.prio);
+    const fundos = prioridades.filter((x) => x.tipo === 'expression').map((x) => x.prio);
+    ok(escala.length && fundos.length && Math.max(...escala) < Math.min(...fundos),
+      'a escala de calor tem prioridade sobre o fundo do fim de semana, e não o contrário'
+      + ` (calor ${escala.join()}, fundo ${fundos.join()})`);
     ok(/<cfvo type="num" val="2"\/><cfvo type="num" val="3.2"\/><cfvo type="num" val="4"\/>/.test(folha),
       'com os cortes em metade, 80% e cheio das 4 posições do grupo');
     ok(/FFF8696B[\s\S]{0,80}FF63BE7B/.test(folha), 'do vermelho ao verde');

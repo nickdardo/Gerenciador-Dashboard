@@ -1717,6 +1717,23 @@
     if (!cfg) return xml;
     let out = '', prio = 1;
     const faixa = (cols, nome) => (cols || []).map((c) => `${c}${cfg.de}:${c}${cfg.ate}`).join(' ');
+
+    /* A ORDEM aqui é o que decide quem pinta o quê.
+
+       Quando duas regras alcançam a mesma célula e as duas mexem no
+       preenchimento, o Excel aplica a de MENOR prioridade e descarta a
+       outra. O fundo de sábado, domingo e feriado cobre a coluna
+       inteira, e a escala de calor vive dentro dela, nas linhas de
+       TOTAL TRABALHANDO: emitindo o fundo primeiro, a coluna do fim de
+       semana apagava o calor justamente nos dias em que ele mais
+       importa — e o mês ficava com buracos de leitura de três em três
+       colunas.
+
+       Então a escala de calor vem primeiro e ganha onde as duas se
+       encontram. O fundo continua pintando todo o resto da coluna, que
+       é o trabalho dele. */
+    for (const t of cfg.trabalhando || []) out += regraEscala(`${t.inicio}:${t.fim}`, t.posicoes, prio++);
+
     DXF_FDS.forEach((d, i) => {
       const cols = (cfg.colunas || {})[d.nome] || [];
       if (!cols.length) return;
@@ -1727,7 +1744,6 @@
         + `<cfRule type="expression" dxfId="${dxf0 + i}" priority="${prio++}"><formula>TRUE()</formula></cfRule>`
         + `</conditionalFormatting>`;
     });
-    for (const t of cfg.trabalhando || []) out += regraEscala(`${t.inicio}:${t.fim}`, t.posicoes, prio++);
 
     /* O filete entre locais.
 
