@@ -908,6 +908,30 @@ tudoOk &= rodar('agrupado, colunas essenciais', { _escalaModoColunas: 'essencial
   ok('duas folgas coladas SEM FA continuam sendo erro',
     val([12, 13, 4, 19, 26], []).coladas === 1);
 
+  /* Folga conjugada: no 5x2c um par por pessoa é o que foi pedido, não
+     um defeito. Sem esta distinção o painel marcaria de vermelho a
+     escala inteira que ele mesmo acabou de gerar — e alerta que aparece
+     em todo mundo todo mês é alerta que ninguém lê mais. */
+  const valC = (folgas, fa) =>
+    sandbox.escalaValidarRegrasFolga(new Set(folgas), 2026, 10, 31, new Set(fa), { conjugada: true });
+
+  ok('com conjugada ligada, UM par colado é o esperado, não erro',
+    valC([12, 13, 4, 19, 26], []).coladas === 0 && valC([12, 13, 4, 19, 26], []).conjugadas === 1,
+    JSON.stringify(valC([12, 13, 4, 19, 26], [])));
+  ok('o segundo par continua sendo erro',
+    valC([12, 13, 19, 20, 4, 26], []).coladas === 1);
+  ok('par que começa no domingo não vale como conjugada — atravessa a semana',
+    valC([4, 5, 12, 19, 26], []).coladas === 1 && valC([4, 5, 12, 19, 26], []).conjugadas === 0,
+    JSON.stringify(valC([4, 5, 12, 19, 26], [])));
+  ok('sábado+domingo vale: o par fica dentro da mesma semana',
+    valC([10, 11, 4, 19, 26], []).conjugadas === 1);
+  ok('quem não recebeu a conjugada do mês é sinalizado',
+    valC([5, 12, 19, 26, 4], []).semConjugada === true);
+  ok('sem a conjugada ligada, nada disso muda: par colado é erro',
+    val([12, 13, 4, 19, 26], []).coladas === 1 && val([12, 13, 4, 19, 26], []).semConjugada === false);
+  ok('a ordem dos dias não muda quantos pares sobram como erro',
+    valC([20, 12, 26, 19, 13, 4], []).coladas === valC([12, 13, 19, 20, 4, 26], []).coladas);
+
   // Mês anterior
   // Regressão: a tela ficava presa em "Carregando..." porque o histórico
   // era pedido antes de _escalaMes existir e o split estourava.
@@ -923,11 +947,14 @@ tudoOk &= rodar('agrupado, colunas essenciais', { _escalaModoColunas: 'essencial
   ok('mês anterior de outubro é setembro',
     sandbox.escalaMesAnteriorDe('2026-10') === '2026-09');
 
-  // Histórico
-  sandbox.window._escalaHistoricoFA = new Map([['160580', [3, 4]]]);
-  ok('quem teve FA no mês passado é identificado',
-    sandbox.escalaTeveFANoMesAnterior('160580') === true);
-  ok('quem não teve, não', sandbox.escalaTeveFANoMesAnterior('999999') === false);
+  /* A leitura do histórico no banco é assíncrona e por isso foi para o
+     fim do arquivo, num bloco próprio: dentro deste IIFE síncrono o
+     await não compila, e sem await as verificações rodariam depois do
+     resumo — o mesmo vazio que já escondeu bug aqui antes. */
+  sandbox.window._escalaHistoricoFA = new Map([['160580', [3]]]);
+  ok('quem teve folga conjugada no mês passado é identificado',
+    sandbox.escalaTeveConjugadaNoMesAnterior('160580') === true);
+  ok('quem não teve, não', sandbox.escalaTeveConjugadaNoMesAnterior('999999') === false);
 
   // Os dois filtros novos são complementares.
   const colabs = [{ matricula: '160580' }, { matricula: '999999' }];
@@ -1388,4 +1415,53 @@ tudoOk &= rodar('agrupado, colunas essenciais', { _escalaModoColunas: 'essencial
   sandbox.window.eoFeriasAll = guardadoFer;
 })();
 
-process.exit(tudoOk ? 0 : 1);
+// ── Histórico do mês anterior: leitura assíncrona ──────────────────
+(async function () {
+  const ok = (nome, cond, detalhe) => {
+    console.log(`${cond ? 'PASSOU' : 'FALHOU'}  ${nome}${detalhe ? ` · ${detalhe}` : ''}`);
+    tudoOk &= cond;
+  };
+  /* Histórico: quem teve FOLGA CONJUGADA no mês anterior.
+
+     A leitura inteira mudou de pergunta. Antes procurava o código FA, que
+     o motor não escreve mais — deixado como estava, o histórico voltaria
+     vazio para sempre e os dois filtros que dependem dele responderiam
+     "ninguém" com cara de resposta certa. Agora procura o que a regra nova
+     produz: folga encostada em folga. Vale testar a extração do par, não
+     só o mapa pronto, porque é aí que a pergunta nova vive. */
+  {
+    const linhas = [
+      // 160580: dias 3 e 4 colados — tem conjugada.
+      { matricula: '160580', dia: 3 }, { matricula: '160580', dia: 4 },
+      { matricula: '160580', dia: 11 },
+      // 160581: quatro folgas no mês, nenhuma vizinha — não tem.
+      { matricula: '160581', dia: 2 }, { matricula: '160581', dia: 9 },
+      { matricula: '160581', dia: 16 }, { matricula: '160581', dia: 24 },
+      // 160582: dias fora de ordem e o par no fim — a ordem da consulta
+      // não pode decidir o resultado.
+      { matricula: '160582', dia: 28 }, { matricula: '160582', dia: 7 },
+      { matricula: '160582', dia: 27 },
+      // 160583: dia como texto, como o PostgREST às vezes devolve.
+      { matricula: '160583', dia: '14' }, { matricula: '160583', dia: '15' },
+    ];
+    const dbReal = sandbox.db;
+    const consulta = { select: () => consulta, eq: () => consulta, in: () => Promise.resolve({ data: linhas, error: null }) };
+    sandbox.db = { from: () => consulta };
+    sandbox.window._escalaBase = 'CGO';
+    sandbox.window._escalaMes = '2026-11';
+    sandbox.window._escalaHistoricoFAChave = null;
+    const mapa = await sandbox.escalaCarregarHistoricoFA();
+    sandbox.db = dbReal;
+
+    ok('par de folgas coladas é reconhecido como conjugada',
+      JSON.stringify(mapa.get('160580')) === '[3]', JSON.stringify(mapa.get('160580')));
+    ok('folgas espalhadas na semana não viram conjugada',
+      !mapa.has('160581'));
+    ok('a ordem em que o banco devolve os dias não muda o resultado',
+      JSON.stringify(mapa.get('160582')) === '[27]', JSON.stringify(mapa.get('160582')));
+    ok('dia que vem como texto ainda encosta no vizinho',
+      JSON.stringify(mapa.get('160583')) === '[14]', JSON.stringify(mapa.get('160583')));
+    ok('o mês lido é o anterior ao da tela',
+      sandbox.window._escalaHistoricoFAMes === '2026-10', sandbox.window._escalaHistoricoFAMes);
+  }
+})().then(() => process.exit(tudoOk ? 0 : 1), (e) => { console.error(e); process.exit(1); });

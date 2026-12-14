@@ -259,12 +259,31 @@ function paginaDeTeste() {
 
   sec('7d. Código do dia vence o tom de fim de semana');
   {
-    // O FA é sempre sábado ou segunda. Nos sábados, o tom do fim de semana
-    // cobria o fundo do código e sobrava texto branco sobre azul claro.
+    /* O bug original era com o FA: ele caía sempre em sábado ou segunda,
+       e nos sábados o tom do fim de semana cobria o fundo vermelho do
+       código — sobrava texto branco sobre azul claro, invisível no tema
+       claro. O FA saiu da geração, mas o caso não: a folga conjugada cai
+       em sábado+domingo com frequência.
+
+       O que o teste cobra mudou de lugar junto com isso. Fundo próprio e
+       opaco só faz sentido para os códigos que TÊM fundo (K, AF, CH, o
+       gerado e o FA que ainda aparece em planilha antiga): neles o tom
+       por cima é que apagava a cor. O F não tem fundo e não deve ter —
+       são nove células por pessoa, pintá-las acabaria com a leitura do
+       fim de semana. Dele se cobra o que o bug realmente era: dá para
+       ler. Contraste medido contra o fundo composto, nos dois temas.
+
+       c-gen (a folga que o painel gerou) fica no meio: o fundo dela é um
+       véu de propósito — rgba com alpha —, para o fim de semana continuar
+       aparecendo por baixo. Dela se cobra ser distinta do tom puro e
+       legível, não ser opaca; exigir opacidade aqui seria pedir que a
+       classe mais comum da grade apagasse o calendário. */
+    const OPACOS = ['c-FA', 'c-K', 'c-AF', 'c-CH'];
+    const VEUS = ['c-gen'];
     for (const tema of ['dark', 'light']) {
       await page.evaluate((t) => document.documentElement.setAttribute('data-theme', t), tema);
       await page.waitForTimeout(40);
-      const r = await page.evaluate(() => {
+      const r = await page.evaluate(({ opacos, veus }) => {
         const px = (s) => { const n = (s.match(/[\d.]+/g) || []).map(Number); return { r: n[0] || 0, g: n[1] || 0, b: n[2] || 0, a: n.length > 3 ? n[3] : 1 }; };
         const fundo = (el) => { const p = []; let n = el; while (n) { p.push(px(getComputedStyle(n).backgroundColor)); n = n.parentElement; }
           let o = { r: 255, g: 255, b: 255 };
@@ -273,20 +292,42 @@ function paginaDeTeste() {
           return o; };
         const lum = (c) => { const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
           return 0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b); };
-        const sab = document.querySelector('tbody td.c-FA.sat') || document.querySelector('tbody td.c-FA');
+        const contraste = (el) => { const L1 = lum(px(getComputedStyle(el).color)), L2 = lum(fundo(el));
+          return (Math.max(L1, L2) + 0.05) / (Math.min(L1, L2) + 0.05); };
         // Um dia de fim de semana sem código: é o tom que estava vazando por cima.
         const tom = document.querySelector('tbody td.dc.sat:not([class*="c-"])') || document.querySelector('tbody td.dc.sun:not([class*="c-"])');
-        const bgSab = getComputedStyle(sab).backgroundColor;
-        const real = fundo(sab);
-        const L1 = lum(px(getComputedStyle(sab).color)), L2 = lum(real);
-        return { sabado: sab.classList.contains('sat'),
-          opaco: px(bgSab).a === 1,
-          diferenteDoTom: !tom || bgSab !== getComputedStyle(tom).backgroundColor,
-          contraste: (Math.max(L1, L2) + 0.05) / (Math.min(L1, L2) + 0.05) };
-      });
-      ok(r.opaco, '[' + tema + '] o FA tem fundo próprio e opaco' + (r.sabado ? ', mesmo no sábado' : ''));
-      ok(r.diferenteDoTom, '[' + tema + '] o fundo do FA não é o tom do fim de semana');
-      ok(r.contraste >= 3.5, '[' + tema + '] o FA fica legível (contraste ' + r.contraste.toFixed(2) + ':1)');
+        const bgTom = tom ? getComputedStyle(tom).backgroundColor : null;
+
+        const folga = document.querySelector('tbody td.dc.c-F.sat') || document.querySelector('tbody td.dc.c-F.sun');
+        const achados = [];
+        for (const [grupo, lista] of [['opaco', opacos], ['veu', veus]]) {
+          for (const cls of lista) {
+            const el = document.querySelector('tbody td.dc.sat.' + cls) || document.querySelector('tbody td.dc.sun.' + cls);
+            if (!el) continue;
+            const bg = getComputedStyle(el).backgroundColor;
+            achados.push({ cls, grupo, opaco: px(bg).a === 1, diferente: !bgTom || bg !== bgTom, contraste: contraste(el) });
+          }
+        }
+        return {
+          achados,
+          folga: folga ? { dia: folga.classList.contains('sat') ? 'sábado' : 'domingo', contraste: contraste(folga) } : null,
+        };
+      }, { opacos: OPACOS, veus: VEUS });
+
+      ok(!!r.folga, '[' + tema + '] a escala tem folga em fim de semana para medir');
+      if (r.folga) {
+        ok(r.folga.contraste >= 3.5,
+          '[' + tema + '] o F no ' + r.folga.dia + ' fica legível sobre o tom (contraste ' + r.folga.contraste.toFixed(2) + ':1)');
+      }
+      ok(r.achados.length > 0, '[' + tema + '] há código com fundo no fim de semana para conferir');
+      for (const a of r.achados) {
+        const exigeOpaco = a.grupo === 'opaco';
+        ok((!exigeOpaco || a.opaco) && a.diferente && a.contraste >= 3.5,
+          '[' + tema + '] ' + a.cls + ' no fim de semana '
+          + (exigeOpaco ? 'mantém o próprio fundo' : 'continua distinta do tom puro')
+          + (exigeOpaco && !a.opaco ? ' (transparente)' : '') + (a.diferente ? '' : ' (virou o tom do dia)')
+          + ' · contraste ' + a.contraste.toFixed(2) + ':1');
+      }
     }
     await page.evaluate(() => document.documentElement.removeAttribute('data-theme'));
   }

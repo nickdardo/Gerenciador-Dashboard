@@ -392,6 +392,11 @@
         };
         const find = (pred) => olha(pred, lastCur + 1, maxCol, [hdr])
           || olha(pred, 3, firstCur - 1, [hdr, dr.r]);
+        /* A coluna FOLGA AGRUPADA saiu do modelo, mas continua sendo
+           procurada: planilha que o cliente já tem em mãos ainda a traz,
+           e deixar de ler o cabeçalho faria a coluna virar dia de escala
+           ou atrapalhar a conta das colunas vizinhas. O valor não decide
+           mais nada na geração — é lido e guardado, nada além disso. */
         const goldCol = find((s) => s === 'FOLGAAGRUPADA');
         const chCol = find((s) => s === 'CARGAHORARIA' || s === 'CH');
         const teamCol = find((s) => s === 'EQUIPE');
@@ -744,8 +749,14 @@
     return n;
   }
 
-  function defaultSettings() { return { maxRun: 6, afCounts: false, offCodes: [], regime: REGIME_PADRAO }; }
+  function defaultSettings() { return { maxRun: 6, afCounts: false, offCodes: [], regime: REGIME_PADRAO, conjugada: false }; }
   // tipo de um código: 'free' | 'offC' (folga que conta) | 'offX' (folga que não conta) | 'work'
+  /* Folga de verdade para efeito do par conjugado: férias, curso e
+     afastamento colados não são "duas folgas juntas" — são ausência
+     longa, e contar o par ali daria por cumprido um direito que a
+     pessoa não exerceu. */
+  function ehFolga(code, st) { return code === 'F' || code === 'FA' || (st.afCounts && code === 'CH'); }
+
   function kind(code, st) {
     if (!code) return 'free';
     if (code === '·') return 'work';
@@ -817,7 +828,18 @@
   // propósito: o solver nunca deve furar a meta de folgas nem o 6x1 para
   // evitar um segundo domingo — se a planilha já vier com dois fixos, ele
   // aceita e a validação acusa, em vez de estragar o resto da escala.
-  const BIG = 1e6, SHORT = 1e5, SUNPEN = 5e4, SUN2PEN = 4e4, FAPEN = 2e4, EXTRA = 300, ADJ = 60, GAP1 = 8;
+  const BIG = 1e6, SHORT = 1e5, SUNPEN = 5e4, SUN2PEN = 4e4, CONJPEN = 2e4, EXTRA = 300, ADJ = 60, GAP1 = 8;
+
+/* Não há um ADJ especial para a conjugada, e isso foi medido antes de
+   ficar assim.
+
+   A suspeita era que o par do mês, por ser forçado e não pagar
+   adjacência, abrisse caminho para OUTROS pares. Não abre: os 60
+   pontos de ADJ já são mais caros que qualquer diferença de cobertura
+   entre dois dias (dezenas de pontos, e menores quanto maior o grupo),
+   então uma segunda folga emendada nunca compensa. Subir o ADJ para
+   4.000 com a conjugada ligada deu escala idêntica, dia a dia, em
+   fevereiro/2027 — um botão que não mexia em nada. */
 
   /* A segunda folga da semana que atravessa a virada do mês.
 
@@ -847,7 +869,7 @@
     const { D, dow, st } = ctx;
     const maxRun = st.maxRun;
     // estado fixo do dia (fixos + edições manuais)
-    const fx = new Array(D); let counted = 0, hasFA = false, sunAvail = false;
+    const fx = new Array(D); let counted = 0, sunAvail = false;
     for (let d = 0; d < D; d++) {
       const code = emp.fixed[d] || emp.manual[d];
       const k = kind(code, st);
@@ -855,7 +877,6 @@
       // meta, mas a sequência do 6x1 atravessa ele.
       fx[d] = { k, quebra: quebraSequencia(code, st), sun: dow[d] === 0 && (code === 'F' || code === 'AF' || code === 'CH') };
       if (k === 'offC') counted++;
-      if (code === 'FA') hasFA = true;
       if (dow[d] === 0 && k === 'free') sunAvail = true;
     }
     /* A meta dura é o PISO; o ideal é só o topo de uma faixa.
@@ -1011,7 +1032,8 @@
           relax(idx(Math.min(run + 1, maxRun), k, s, 0, proxW(false)), c0 + (over ? BIG : 0) + fechaCota(false), 0);
           // folgar
           if (k + 1 <= Kc && !cotaCheia) {
-            const pen = costDay[d] + (fr ? ADJ : 0) + adjFixed(d) + (run === 1 && !(pr.unknown && d - 2 < 0) ? GAP1 : 0);
+            const pen = costDay[d] + (fr ? ADJ : 0) + adjFixed(d)
+              + (run === 1 && !(pr.unknown && d - 2 < 0) ? GAP1 : 0);
             relax(idx(0, k + 1, s || (dow[d] === 0 ? 1 : 0), maisUma(fr), proxW(true)),
               c0 + pen + domExtra(s, dow[d] === 0) + tresSeguidas(fr) + fechaCota(true), 1);
           }
@@ -1042,21 +1064,62 @@
       return { gen, cost: best };
     }
 
-    if (emp.gold && !hasFA && ctx.faOn) {
-      let best = dp(null); best.cost += FAPEN;
-      for (let d = 0; d < D; d++) {
-        if (dow[d] !== 0) continue;
-        const code = emp.fixed[d] || emp.manual[d];
-        const sunOk = !code ? true : code === 'F';
-        if (!sunOk) continue;
-        for (const p of [d - 1, d + 1]) {
-          if (p < 0 || p >= D || fx[p].k !== 'free') continue;
-          const forced = {}; if (!code) forced[d] = 'F'; forced[p] = 'FA';
-          const r = dp(forced);
+    /* ---------- A FOLGA CONJUGADA ----------
+
+       Uma vez no mês, as duas folgas de uma semana saem coladas. Não é
+       folga a mais: é a mesma cota da semana, junta — o total do mês não
+       muda, e por isso a mudança não custa efetivo.
+
+       Três decisões, todas medidas antes de escolher:
+
+       1. O par fica DENTRO de uma semana de segunda a domingo, o que
+          exclui domingo+segunda. Sábado+domingo continua valendo, porque
+          os dois são da mesma semana. Assim uma semana aparece com as
+          duas folgas juntas, que é o que a regra promete; um par que
+          atravessa a virada deixaria duas semanas com uma folga colada
+          em cada, e nenhuma com as duas.
+
+       2. Um candidato por semana, o par mais barato dela, em vez dos
+          trinta pares do mês. Medido num grupo de 29: varrer tudo leva
+          10,3s contra 2,2s, e a cobertura sai praticamente igual. O que
+          decide é em que SEMANA o par cai, não qual dos pares daquela
+          semana.
+
+       3. Os dois dias são F. Antes existia um código próprio (FA) para o
+          segundo dia, colado ao domingo — e ele trazia um defeito
+          silencioso: o FA não registrava o domingo como "o domingo
+          daquela pessoa", e o solver devolvia um segundo domingo de
+          folga mais adiante. Medido: 41 domingos para 29 pessoas, contra
+          os 29 que a regra pede. Com dois F o problema não existe,
+          porque o domingo entra pela porta normal. */
+    const conjugadaOn = !!st.conjugada && (REGIMES[regimeDe(st)].folgasSemana || 0) >= 2 && ctx.faOn;
+    if (conjugadaOn) {
+      /* Par que já veio da planilha (férias coladas não contam — o que
+         interessa é folga encostada em folga) não é substituído. */
+      const jaTemPar = fx.some((x, d) => d + 1 < D
+        && (x.k === 'offC' || x.k === 'offX') && (fx[d + 1].k === 'offC' || fx[d + 1].k === 'offX'));
+      if (!jaTemPar) {
+        let best = dp(null); best.cost += CONJPEN;
+        let melhorDaSemana = -1, custoDaSemana = Infinity;
+        const tentar = () => {
+          if (melhorDaSemana < 0) return;
+          const d0 = melhorDaSemana;
+          const r = dp({ [d0]: 'F', [d0 + 1]: 'F' });
           if (r.cost < best.cost) best = r;
+          melhorDaSemana = -1; custoDaSemana = Infinity;
+        };
+        for (let d = 0; d + 1 < D; d++) {
+          /* Domingo é o último dia da semana: um par que começa nele
+             atravessa a virada. */
+          if (dow[d] !== 0 && fx[d].k === 'free' && fx[d + 1].k === 'free') {
+            const c = costDay[d] + costDay[d + 1];
+            if (c < custoDaSemana) { custoDaSemana = c; melhorDaSemana = d; }
+          }
+          if (dow[d] === 0) tentar();
         }
+        tentar();
+        return best;
       }
-      return best;
     }
     return dp(null);
   }
@@ -1096,7 +1159,13 @@
           0.002 * ((d * 7 + ei * 13) % 17));
       };
       const freeCount = (e) => e.fixed.filter((c, d) => !c && !e.manual[d]).length;
-      const order = all.map((e, i) => [e, i]).sort((a, b) => (freeCount(a[0]) - freeCount(b[0])) || (b[0].gold - a[0].gold) || (a[1] - b[1]));
+      /* Quem tem menos dias livres primeiro: é quem tem menos saída.
+         O desempate pelo "dourado" saiu junto com a folga agrupada — ele
+         dava a vez a quem tinha o X na planilha, e numa regra em que a
+         conjugada é de todos isso seria privilégio sem motivo, decidido
+         por uma coluna que nem existe mais. Resta a ordem da planilha,
+         que é estável e não premia ninguém. */
+      const order = all.map((e, i) => [e, i]).sort((a, b) => (freeCount(a[0]) - freeCount(b[0])) || (a[1] - b[1]));
       const passes = opts.passes ?? 5;
       for (let p = 0; p < passes; p++) {
         const seq = p === 0 ? order : all.map((e, i) => [e, i]);
@@ -1144,7 +1213,7 @@
         }
         if (maxSeen > st.maxRun) {
           const a = worst[0] < 0 ? 'desde o mês anterior' : `dia ${worst[0] + 1}`;
-          const porFA = temFAnaSeq ? ' — a folga agrupada no meio não quebra a sequência' : '';
+          const porFA = temFAnaSeq ? ' — a FA no meio (código antigo) não quebra a sequência' : '';
           list.push({ lv: 'erro', t: `${maxSeen} dias seguidos sem folga (${a} até o dia ${worst[1] + 1})${porFA}` });
         }
         /* O piso, e não o ideal. No 5x2 a semana que atravessa a virada
@@ -1225,25 +1294,32 @@
             : fixos ? ' — ' + fixos + ' já vinha na planilha' : '';
           list.push({ lv: 'erro', t: `${sunDays.length} domingos de folga (dias ${quais}) — o certo é 1 por mês${origem}` });
         }
+        /* A folga conjugada: duas folgas coladas DENTRO da mesma semana.
+
+           O código FA saiu de cena — o par agora são dois F —, mas ele
+           continua sendo lido: meses fechados e planilhas antigas têm FA
+           gravado, e ali ele vale como folga do mesmo jeito. */
+        const pares = [];
+        for (let d = 0; d + 1 < D; d++) {
+          if (dow[d] === 0) continue;                 // o par não atravessa a virada da semana
+          if (ehFolga(codes[d], st) && ehFolga(codes[d + 1], st)) pares.push(d);
+        }
         const faDays = codes.map((c, d) => (c === 'FA' ? d : -1)).filter((d) => d >= 0);
-        for (const d of faDays) {
-          if (dow[d] !== 6 && dow[d] !== 1) list.push({ lv: 'erro', t: `FA no dia ${d + 1} (${DOW[dow[d]]}) — só sábado ou segunda` });
-          else {
-            const sun = dow[d] === 6 ? d + 1 : d - 1;
-            if (sun < 0 || sun >= D || codes[sun] !== 'F') list.push({ lv: 'erro', t: `FA do dia ${d + 1} sem F no domingo ao lado` });
+        if (st.conjugada) {
+          if (!pares.length) {
+            const temEspaco = codes.some((c, d) => d + 1 < D && dow[d] !== 0
+              && !e.fixed[d] && !e.manual[d] && !e.fixed[d + 1] && !e.manual[d + 1]);
+            list.push(temEspaco
+              ? { lv: 'aviso', t: 'Sem folga conjugada no mês — nenhuma semana coube com as duas juntas' }
+              : { lv: 'info', t: 'Sem espaço para a folga conjugada (férias, curso ou afastamento)' });
+          } else if (pares.length > 1) {
+            list.push({ lv: 'aviso', t: `${pares.length} semanas com folgas conjugadas — o combinado é 1 por mês` });
           }
         }
-        const faPossible = codes.some((c, d) => dow[d] === 0 && (c === 'F' || (!e.fixed[d] && !e.manual[d])) &&
-          [d - 1, d + 1].some((p) => p >= 0 && p < D && !e.fixed[p] && !e.manual[p]));
-        if (e.gold) {
-          if (!faDays.length && faPossible) list.push({ lv: 'aviso', t: 'Nome dourado sem folga agrupada (FA)' });
-          else if (!faDays.length) list.push({ lv: 'info', t: 'Dourado sem fim de semana livre para FA (férias/curso)' });
-          if (faDays.length > 1) list.push({ lv: 'aviso', t: `${faDays.length} FA no mês — o normal é 1` });
-        }
-        if (!e.gold && faDays.length) list.push({ lv: 'aviso', t: 'FA para nome que não é dourado' });
         if (!e.req.known) list.push({ lv: 'info', t: `Carga horária ${e.ch ?? '—'} não está na tabela CH; usei ${e.req.required} folgas` });
         const hours = e.req.maxH != null ? (e.ch - e.req.jorn * counted) : null;
-        e.stat = { counted, offs, required: e.req.required, maxRun: maxSeen, sunOff, sun: sunDays.length, fa: faDays.length, hours, maxH: e.req.maxH, allL };
+        e.stat = { counted, offs, required: e.req.required, maxRun: maxSeen, sunOff, sun: sunDays.length,
+          fa: pares.length, conjugadas: pares.length, faLegado: faDays.length, hours, maxH: e.req.maxH, allL };
         e.issues = list;
         issues += list.filter((x) => x.lv === 'erro').length;
       }

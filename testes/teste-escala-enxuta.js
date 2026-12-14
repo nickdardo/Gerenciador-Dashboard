@@ -2111,6 +2111,84 @@ function paginaDeTeste() {
         'e a tela conta as duas coisas: o regime e as posições vazias');
     }
 
+    sec('8z8b. Folga conjugada: uma semana do mês com as duas juntas');
+    {
+      /* O 5x2c passa pelo mesmo motor do 5x2 — o que muda é ONDE as
+         duas folgas da semana caem. O teste cobra o que foi pedido:
+         uma vez no mês, nunca duas; sem folga a mais; e o par dentro
+         de uma semana só, nunca atravessando o domingo. Lê o que foi
+         GRAVADO, não o que o motor disse ter feito. */
+      const r = await page.evaluate(async () => {
+        try { localStorage.setItem('gde_escala_regime_BEL_2027-01_dimensionada', '5x2c'); } catch (_) {}
+        window._escalaDias = new Map();
+        const gravadas = [];
+        window.db = { from() {
+          const api = { select: () => api, eq: () => api,
+            upsert(linhas) { gravadas.push(...linhas); return Promise.resolve({ error: null }); },
+            delete: () => api, range: () => Promise.resolve({ data: [], error: null }),
+            then: (f) => Promise.resolve({ data: [], error: null }).then(f) };
+          return api;
+        } };
+        const msgs = []; const origMsg = window.escalaMsg;
+        window.escalaMsg = (t) => msgs.push(String(t));
+        try { await escalaGerarFolgasAuto(); } finally { window.escalaMsg = origMsg; }
+        return { gravadas, msg: msgs[msgs.length - 1] || '' };
+      });
+
+      const porPessoa = new Map();
+      for (const g of r.gravadas) {
+        if (!porPessoa.has(g.matricula)) porPessoa.set(g.matricula, []);
+        porPessoa.get(g.matricula).push({ dia: Number(g.dia), status: g.status });
+      }
+      const linhas = [...porPessoa].map(([mat, ds]) => {
+        const dias = ds.map((x) => x.dia).sort((a, b) => a - b);
+        const set = new Set(dias);
+        const pares = dias.filter((d) => set.has(d + 1));
+        return { mat, dias, pares, status: new Set(ds.map((x) => x.status)) };
+      });
+
+      ok(linhas.length > 0, 'a geração em 5x2c grava alguma coisa');
+      ok(linhas.every((l) => !l.status.has('FA')),
+        'nada é gravado como FA — a conjugada são dois F' + ` (veio ${[...new Set(linhas.flatMap((l) => [...l.status]))].join(',')})`);
+
+      const semanaDe = (dia) => {
+        const d = new Date(2027, 0, dia);
+        const seg = new Date(d); seg.setDate(d.getDate() - ((d.getDay() + 6) % 7));
+        return `${seg.getMonth() + 1}-${seg.getDate()}`;
+      };
+      // Pares dentro de semana fechada: a semana da virada tem 3 dias e
+      // duas folgas ali encostam por aritmética, não por regra.
+      const inteiras = new Set();
+      for (let d = 1; d <= 31; d++) {
+        const s = semanaDe(d);
+        let n = 0; for (let k = 1; k <= 31; k++) if (semanaDe(k) === s) n++;
+        if (n === 7) inteiras.add(s);
+      }
+      const paresDeVerdade = (l) => l.pares.filter((d) => inteiras.has(semanaDe(d)) && semanaDe(d) === semanaDe(d + 1));
+
+      const comPar = linhas.filter((l) => paresDeVerdade(l).length >= 1).length;
+      const comDois = linhas.filter((l) => paresDeVerdade(l).length > 1);
+      ok(comPar === linhas.length,
+        `todo mundo recebe a conjugada do mês (${comPar} de ${linhas.length})`);
+      ok(comDois.length === 0,
+        'e ninguém recebe duas' + (comDois.length ? ` (${comDois.map((l) => l.mat).join(',')})` : ''));
+
+      const atravessa = linhas.flatMap((l) => l.pares.filter((d) => new Date(2027, 0, d).getDay() === 0));
+      ok(atravessa.length === 0,
+        'nenhum par começa no domingo — o par fica dentro da mesma semana' + ` (veio ${atravessa.length})`);
+
+      /* Não é folga A MAIS: o total do mês tem de bater com o 5x2
+         simples, que a seção anterior mediu em 8 ou mais por cabeça. */
+      const cotas = linhas.map((l) => l.dias.length);
+      ok(Math.min(...cotas) >= 8,
+        `a conjugada não tira folga de ninguém (menor: ${Math.min(...cotas)})`);
+      ok(Math.max(...cotas) <= 10,
+        `e não dá folga a mais (maior: ${Math.max(...cotas)})`);
+      ok(/conjugada/i.test(r.msg), 'a tela diz que o mês saiu com folga conjugada');
+
+      try { await page.evaluate(() => localStorage.setItem('gde_escala_regime_BEL_2027-01_dimensionada', '5x2')); } catch (_) {}
+    }
+
     sec('8z9. Férias e marcação manual não são sobrescritas');
     {
       /* A geração escreve em volta do que já existe. Se escrevesse por

@@ -151,7 +151,7 @@ function eoRender() {
   const legend = `
     <div class="eo-legend">
       <span class="eo-legend-item"><span class="eo-badge eo-badge-f">F</span> Folga regulamentar</span>
-      <span class="eo-legend-item"><span class="eo-badge eo-badge-fa">FA</span> Folga agrupada</span>
+      <span class="eo-legend-item"><span class="eo-badge eo-badge-fa">FA</span> Folga agrupada (código antigo)</span>
       <span class="eo-legend-item"><span class="eo-day-block" style="background:#dbeafe;width:20px;height:14px;display:inline-block;border-radius:2px;vertical-align:middle;"></span> Manhã</span>
       <span class="eo-legend-item"><span class="eo-day-block" style="background:#dcfce7;width:20px;height:14px;display:inline-block;border-radius:2px;vertical-align:middle;"></span> Tarde</span>
       <span class="eo-legend-item"><span class="eo-day-block" style="background:#fef3c7;width:20px;height:14px;display:inline-block;border-radius:2px;vertical-align:middle;"></span> Noite</span>

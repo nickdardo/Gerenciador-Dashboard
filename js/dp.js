@@ -86,7 +86,7 @@
      que sair com um número inventado, que o DP aceitaria calado. */
   const CODIGOS_PADRAO = {
     F:  { codigo: '9996', rotulo: 'Folga regulamentar', origem: 'deduzido do arquivo' },
-    FA: { codigo: '9998', rotulo: 'Folga agrupada',     origem: 'deduzido do arquivo' },
+    FA: { codigo: '9998', rotulo: 'Folga agrupada (código antigo)', origem: 'deduzido do arquivo' },
     L:  { codigo: '8886', rotulo: 'Férias',             origem: 'deduzido do arquivo' },
     J:  { codigo: '8883', rotulo: 'Afastamento',        origem: 'deduzido do arquivo' },
     K:  { codigo: null,   rotulo: 'Curso',              origem: 'falta confirmar com o DP' },

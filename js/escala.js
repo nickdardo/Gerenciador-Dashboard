@@ -1207,8 +1207,9 @@ function escalaGradeRenderShell(el, ano, mesNum, diasNoMes) {
           <label style="font-size:10.5px;color:var(--text-muted);display:block;margin-bottom:3px">Regime de folgas</label>
           <select class="adh-month-select" onchange="escalaSetRegimeFolgas(this.value)"
             title="5x2 usa o mesmo motor que distribui as folgas do Excel exportado; 6x1 usa o gerador desta tela, pelo teto de horas da CH">
-            <option value="5x2" ${escalaRegimeFolgas() === '5x2' ? 'selected' : ''}>5x2 — 2 folgas por semana</option>
-            <option value="6x1" ${escalaRegimeFolgas() === '6x1' ? 'selected' : ''}>6x1 — pelo teto da CH</option>
+            <option value="5x2" ${escalaRegimeSalvo() === '5x2' ? 'selected' : ''}>5x2 — 2 folgas por semana</option>
+            <option value="5x2c" ${escalaRegimeSalvo() === '5x2c' ? 'selected' : ''}>5x2 — com folga conjugada</option>
+            <option value="6x1" ${escalaRegimeSalvo() === '6x1' ? 'selected' : ''}>6x1 — pelo teto da CH</option>
           </select>
         </div>
         <div>
@@ -1667,6 +1668,13 @@ function escalaIntervaloPadraoPorCH(ch, entrada) {
 // Status que uma marcação manual pode ter. Qualquer outra coisa gravada em
 // escala_dia (status nulo, string vazia, valor legado desconhecido) NÃO é
 // marcação de verdade e não pode se sobrepor às férias do cadastro.
+/* Os status que a grade RECONHECE quando lê o banco. FA continua aqui,
+   e tem de continuar: meses fechados e planilhas antigas o têm gravado,
+   e tirá-lo daqui faria a grade descartar essas marcações em silêncio —
+   folga paga some da tela e da contagem.
+
+   O que FA não é mais é marcável: a lista de teclas (ESCALA_TECLAS_VALIDAS)
+   não o inclui, porque folga conjugada agora são dois F lado a lado. */
 const ESCALA_STATUS_MANUAIS = ['F', 'FA', 'L', 'J', 'K', 'CH'];
 
 function escalaConteudoDoMes(c, ano, mesNum, diasNoMes) {
@@ -1880,8 +1888,8 @@ function escalaChipsFiltros() {
   /* O regime decide quantas folgas cada pessoa recebe e por qual
      motor. Vale como chip porque é a diferença entre dois meses
      parecerem errados um em relação ao outro. */
-  if (typeof escalaRegimeFolgas === 'function' && escalaRegimeFolgas() !== ESCALA_REGIME_PADRAO) {
-    add('Folgas 6x1', 'Regime de folgas');
+  if (typeof escalaRegimeSalvo === 'function' && escalaRegimeSalvo() !== ESCALA_REGIME_PADRAO) {
+    add(escalaRegimeSalvo() === '6x1' ? 'Folgas 6x1' : 'Folga conjugada', 'Regime de folgas');
   }
 
   const piso = typeof escalaFatorPiso === 'function' ? escalaFatorPiso() : 0.85;
@@ -2153,7 +2161,6 @@ function escalaToggleLegendaMini(ev) {
 // legenda (--text-muted) não era o F da grade (#8896aa).
 const ESCALA_LEGENDA = [
   ['F',  'Folga'],
-  ['FA', 'Folga agrupada'],
   ['L',  'Férias (automático)'],
   ['J',  'Afastado'],
   ['K',  'Cursos'],
@@ -2172,7 +2179,7 @@ function escalaCelHTML(item) {
     L: 'Férias — automático, vem do cadastro',
     CH: 'Folga compensa (banco de horas)',
     J: 'Afastado',
-    FA: 'Folga agrupada — colada no domingo (sábado+domingo ou domingo+segunda)',
+    FA: 'Folga agrupada — código antigo, ainda vale como folga',
     K: 'Curso',
     F: 'Folga',
   };
@@ -2770,11 +2777,13 @@ function escalaLinhaColabHTML(c, ci, ctx) {
   const selo = c.fora_cadastro
     ? `<span class="escala-selo-fora" title="Fora do cadastro do RH — não aparece em Aderência nem no Headcount. Peça a regularização.">fora do RH</span>`
     : '';
-  // Quem já teve folga agrupada no mês passado: a FA roda entre a equipe,
-  // então esta pessoa não tem prioridade agora.
-  const seloFA = escalaTeveFANoMesAnterior(c.matricula)
-    ? `<span class="escala-selo-fa" title="Teve folga agrupada em ${window._escalaHistoricoFAMes || 'no mês anterior'} — não é obrigatório repetir neste mês.">FA mês ant.</span>`
-    : '';
+  /* O selo "FA mês ant." saiu com a regra que o justificava: a folga
+     agrupada era um privilégio que rodava entre a equipe, e saber quem
+     já tinha tido decidia a vez do próximo. A folga conjugada não roda —
+     é de todos, todo mês —, então o selo apareceria em todo mundo e não
+     diria nada. O histórico continua existindo no filtro de situação,
+     onde ele ainda responde a uma pergunta. */
+  const seloFA = '';
   html += `<td class="escala-fixa escala-fixa-borda" style="padding:8px;color:var(--text-primary);font-weight:500;position:sticky;left:${leftNome}px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;border:${BORDA}" title="${escalaEscapeAttr(c.nome||'')}">${c.nome||''}${selo}${seloFA}</td>`;
   // Setor e Bloco saíram da grade: com o sub-bloco por Turno fazendo a
   // separação sozinho, eram duas colunas de 82px sempre em "—" nesta base.
@@ -2826,7 +2835,11 @@ function escalaLinhaColabHTML(c, ci, ctx) {
   if (regras.maxSequencia > 6) alertas.push(`${regras.maxSequencia} dias seguidos trabalhando (limite 6)`);
   if (regras.domingos === 0) alertas.push('sem domingo de folga no mês');
   if (regras.domingos > 1) alertas.push(`${regras.domingos} domingos de folga`);
-  if (regras.coladas > 0) alertas.push(`${regras.coladas} par(es) de folgas coladas`);
+  if (regras.coladas > 0) {
+    alertas.push(regras.conjugadas
+      ? `${regras.coladas} par(es) de folgas coladas além da conjugada do mês`
+      : `${regras.coladas} par(es) de folgas coladas`);
+  }
   regras.faInvalidas.forEach(f => alertas.push(`FA no dia ${f.dia}: ${f.motivo}`));
   const marcaRegra = alertas.length
     ? `<span style="color:${regras.maxSequencia > 6 || regras.domingos === 0 ? '#fc8181' : 'var(--amber)'};margin-left:3px">${escalaIconeSolto('alert', 10)}</span>`
@@ -5569,7 +5582,7 @@ async function escalaLimparOrdemManual() {
 // Clica na célula pra selecionar (fica com contorno azul), depois digita
 // F, J ou K pra marcar — L é recusado (férias é automático, não digitável),
 // e qualquer outra tecla também é recusada. Backspace/Delete limpa.
-const ESCALA_TECLAS_VALIDAS = ['F', 'J', 'K', 'CH', 'FA'];
+const ESCALA_TECLAS_VALIDAS = ['F', 'J', 'K', 'CH'];
 
 function escalaSelecionarCelula(matricula, dia, elCel) {
   window._escalaCelulaSelecionada = { matricula, dia };
@@ -5656,49 +5669,13 @@ async function escalaAplicarTeclaNaCelula(tecla) {
     return;
   }
 
-  // 'C' é o atalho de uma tecla só pra marcar CH (Folga compensa / banco de
-  // horas), e 'A' pra marcar FA (Folga agrupada) — o status salvo sempre é
-  // a versão de duas letras (igual o resto do sistema já espera pra exibir
-  // e pra contar em Aderência); só o atalho de digitação é de uma tecla,
-  // pro mesmo jeito de usar F/J/K.
-  const statusFinal = tecla === 'C' ? 'CH' : tecla === 'A' ? 'FA' : tecla;
+  // 'C' é o atalho de uma tecla só pra marcar CH (Folga compensa / banco
+  // de horas); o status salvo é sempre a versão de duas letras, igual ao
+  // resto do sistema. A tecla 'A', que marcava FA (folga agrupada) e
+  // arrastava o domingo junto, saiu com o conceito: folga conjugada agora
+  // são dois F lado a lado, marcados como qualquer outra folga.
+  const statusFinal = tecla === 'C' ? 'CH' : tecla;
 
-  // FA (folga agrupada) só faz sentido colada no domingo: sábado+domingo ou
-  // domingo+segunda. Marcar FA numa quarta não agrupa nada — vira só uma
-  // folga com nome errado, e depois some da contagem de folgas coladas.
-  if (statusFinal === 'FA') {
-    const foraDeSabSeg = alvos.filter(({ dia }) => {
-      const dow = new Date(ano, mesNum-1, dia).getDay();
-      return dow !== 6 && dow !== 1;
-    });
-    if (foraDeSabSeg.length) {
-      escalaMsg(`FA (folga agrupada) só pode ser marcada em sábado ou segunda — é ela que agrupa com o domingo. ${foraDeSabSeg.length === alvos.length ? 'Nenhum dia selecionado serve' : `${foraDeSabSeg.length} de ${alvos.length} dias selecionados não servem`}. Use F para folga comum.`, true);
-      return;
-    }
-
-    // FA só existe agrupada: sábado+domingo ou domingo+segunda. Marcar a FA
-    // sozinha deixaria a pessoa com uma folga isolada de nome errado, então
-    // o domingo vizinho é marcado JUNTO, no mesmo lote. É isso que torna a
-    // distribuição manual do FA prática — antes exigia duas marcações
-    // separadas e na ordem certa, senão a validação reclamava.
-    const bloqueados = [];
-    for (const { matricula, dia } of alvos) {
-      const dow = new Date(ano, mesNum-1, dia).getDay();
-      const domingo = dow === 6 ? dia + 1 : dia - 1;
-      if (domingo < 1 || domingo > diasNoMes) { bloqueados.push(`dia ${dia}: o domingo do par cai fora do mês`); continue; }
-      const atual = window._escalaDias.get(`${matricula}|${domingo}`)?.status;
-      if (atual && atual !== 'F' && atual !== 'FA') {
-        bloqueados.push(`dia ${dia}: o domingo ${domingo} já está como ${atual}`);
-        continue;
-      }
-      if (escalaEstaDeFerias(matricula, ano, mesNum, domingo)) continue; // férias já cobrem
-      if (atual !== 'F' && atual !== 'FA') alvos.push({ matricula, dia: domingo, forcarStatus: 'F' });
-    }
-    if (bloqueados.length) {
-      escalaMsg(`Não dá pra agrupar: ${bloqueados.join(' · ')}. Limpe o domingo antes ou use F.`, true);
-      return;
-    }
-  }
 
   if (ESCALA_TECLAS_VALIDAS.indexOf(statusFinal) === -1) {
     escalaMsg(`"${tecla}" não é uma letra válida nessa célula. Use F, J, K, C (compensa) ou A (folga agrupada).`, true);
@@ -5719,7 +5696,7 @@ async function escalaAplicarTeclaNaCelula(tecla) {
 
   const violacao = await escalaVerificarSequencia(sel.matricula, ano, mesNum, diasNoMes);
   const feito = emLote ? `${alvos.length} células marcadas como ${statusFinal}` : `${statusFinal} marcado`;
-  const parFA = statusFinal === 'FA' ? ' (com o domingo do par)' : '';
+  const parFA = '';
   escalaMsg(violacao
     // "Salvo" na frente de propósito: a marcação FOI gravada, isto é aviso
     // e não erro. A versão anterior começava com o problema e usava a cor
@@ -6220,17 +6197,34 @@ const ESCALA_REGIME_PADRAO = '5x2';
 function escalaChaveRegime() {
   return `gde_escala_regime_${window._escalaBase}_${window._escalaMes}_${escalaCenario()}`;
 }
-function escalaRegimeFolgas() {
+
+/* O que fica guardado é uma de três escolhas — 6x1, 5x2 e 5x2 com folga
+   conjugada —, mas quem lê o regime continua recebendo só 6x1 ou 5x2.
+
+   É de propósito: a conjugada não é um terceiro regime, é uma variação
+   de onde o 5x2 põe as duas folgas da semana. Tudo o que depende do
+   REGIME (a cota semanal, a meta do mês, o rótulo da coluna Semanas)
+   continua perguntando a mesma coisa que perguntava antes, e só o
+   gerador pergunta pela conjugada. */
+function escalaRegimeSalvo() {
   try { return localStorage.getItem(escalaChaveRegime()) || ESCALA_REGIME_PADRAO; }
   catch (_) { return ESCALA_REGIME_PADRAO; }
 }
+function escalaRegimeFolgas() {
+  return escalaRegimeSalvo() === '6x1' ? '6x1' : '5x2';
+}
+function escalaFolgaConjugada() {
+  return escalaRegimeSalvo() === '5x2c';
+}
 function escalaSetRegimeFolgas(valor) {
-  const r = valor === '6x1' ? '6x1' : '5x2';
+  const r = valor === '6x1' ? '6x1' : valor === '5x2c' ? '5x2c' : '5x2';
   try { localStorage.setItem(escalaChaveRegime(), r); } catch (_) {}
   escalaGradeAtualiza();
-  escalaMsg(r === '5x2'
-    ? 'Regime 5x2: 2 folgas em cada semana de segunda a domingo, pelo mesmo motor que distribui as folgas do Excel.'
-    : 'Regime 6x1: a meta do mês sai do teto de horas da CH, com no máximo 6 dias seguidos trabalhando.');
+  escalaMsg(
+    r === '6x1' ? 'Regime 6x1: a meta do mês sai do teto de horas da CH, com no máximo 6 dias seguidos trabalhando.'
+    : r === '5x2' ? 'Regime 5x2: 2 folgas em cada semana de segunda a domingo, pelo mesmo motor que distribui as folgas do Excel.'
+    : 'Regime 5x2 com folga conjugada: continuam 2 folgas por semana, e em uma semana do mês elas saem juntas — '
+      + 'o painel escolhe a semana e o par de dias mais barato para a operação. Não é folga a mais.');
 }
 
 /* Status da escala online → código do motor. É o inverso do mapa que a
@@ -6363,11 +6357,12 @@ async function escalaGerarFolgasPeloMotor(grupoFiltro, colabs, rotuloFiltro) {
   if (!abas.length) { escalaMsg('Não há ninguém para distribuir folga.', true); return; }
 
   const regime = escalaRegimeFolgas();
+  const conjugada = escalaFolgaConjugada();
   const wb = FolgaModelos.construirLivre({
     ano, mes0: mesNum - 1, base, abas, instrucoes: false,
   });
   const modelo = E.buildModel(await E.loadWorkbook(XLSX.write(wb, { bookType: 'xlsx', type: 'array' })));
-  const st = Object.assign(E.defaultSettings(), { regime });
+  const st = Object.assign(E.defaultSettings(), { regime, conjugada });
   E.generate(modelo, st, { passes: 4 });
 
   /* O que o motor escreveu, e SÓ o que ele escreveu: dia que já tinha
@@ -6435,6 +6430,7 @@ async function escalaGerarFolgasPeloMotor(grupoFiltro, colabs, rotuloFiltro) {
   escalaGradeAtualiza();
   const dePessoas = inserts.length - paraVagas;
   escalaMsg(`${dePessoas} folga(s) distribuída(s) no regime ${regime}`
+    + (conjugada ? ', com uma semana de folgas conjugadas para cada um' : '')
     + (rotuloFiltro ? ` em ${rotuloFiltro}` : '')
     + (paraVagas ? ` · ${paraVagas} nas posições ainda sem colaborador, para a conta do dia fechar` : '')
     + ` — mesmo motor que preenche o Excel exportado.`);
@@ -7289,7 +7285,7 @@ function escalaExportarExcel() {
     ['Deixe a célula VAZIA para dia trabalhado. Para folga ou ausência, use um destes códigos:'],
     [],
     ['F',  'Folga'],
-    ['FA', 'Folga agrupada — só em SÁBADO ou SEGUNDA, com F no domingo do lado'],
+    ['FA', 'Código antigo de folga agrupada — ainda é lido como folga; hoje a conjugada são dois F seguidos'],
     ['K',  'Curso'],
     ['J',  'Afastado'],
     ['CH', 'Folga compensa (banco de horas)'],
@@ -7773,8 +7769,8 @@ function escalaAplicarFiltroSituacao(colabs, ano, mesNum, diasNoMes) {
     case 'meta_aberta':   return colabs.filter(c => folgasDe(c) < metaDe(c));
     case 'fora_cadastro': return colabs.filter(c => c.fora_cadastro);
     // Pra distribuir a FA com justiça: quem ainda não teve entra primeiro.
-    case 'fa_mes_anterior': return colabs.filter(c => escalaTeveFANoMesAnterior(c.matricula));
-    case 'sem_fa_anterior':  return colabs.filter(c => !escalaTeveFANoMesAnterior(c.matricula));
+    case 'fa_mes_anterior': return colabs.filter(c => escalaTeveConjugadaNoMesAnterior(c.matricula));
+    case 'sem_fa_anterior':  return colabs.filter(c => !escalaTeveConjugadaNoMesAnterior(c.matricula));
     default:              return colabs;
   }
 }
@@ -7790,8 +7786,8 @@ const ESCALA_FILTROS_SITUACAO = [
   { valor: 'sem_folgas',    label: 'Sem folga marcada' },
   { valor: 'meta_aberta',   label: 'Abaixo da meta de folgas' },
   { valor: 'fora_cadastro', label: 'Fora do cadastro do RH' },
-  { valor: 'fa_mes_anterior', label: 'Teve FA no mês anterior' },
-  { valor: 'sem_fa_anterior',  label: 'Ainda não teve FA' },
+  { valor: 'fa_mes_anterior', label: 'Teve folga conjugada no mês anterior' },
+  { valor: 'sem_fa_anterior',  label: 'Não teve folga conjugada no mês anterior' },
 ];
 
 // Filtra a lista antes de agrupar. Fica fora do agrupamento de propósito:
@@ -7817,8 +7813,8 @@ function escalaAplicarFiltroSituacao(colabs, ano, mesNum, diasNoMes) {
     case 'meta_aberta':   return colabs.filter(c => folgasDe(c) < metaDe(c));
     case 'fora_cadastro': return colabs.filter(c => c.fora_cadastro);
     // Pra distribuir a FA com justiça: quem ainda não teve entra primeiro.
-    case 'fa_mes_anterior': return colabs.filter(c => escalaTeveFANoMesAnterior(c.matricula));
-    case 'sem_fa_anterior':  return colabs.filter(c => !escalaTeveFANoMesAnterior(c.matricula));
+    case 'fa_mes_anterior': return colabs.filter(c => escalaTeveConjugadaNoMesAnterior(c.matricula));
+    case 'sem_fa_anterior':  return colabs.filter(c => !escalaTeveConjugadaNoMesAnterior(c.matricula));
     default:              return colabs;
   }
 }
@@ -8511,9 +8507,22 @@ function escalaFolgasDoColab(c, ano, mesNum, diasNoMes, escalaDiasCalc) {
 // justamente pra colar no domingo, formando sábado+domingo ou
 // domingo+segunda. Por isso só pode cair em sábado ou segunda, e só vale
 // como par se o domingo vizinho também for folga.
-function escalaValidarRegrasFolga(diasFolga, ano, mesNum, diasNoMes, agrupadas) {
+/* `opcoes.conjugada` diz se o mês foi gerado no 5x2 com folga conjugada.
+   Faz diferença grande: sem ela, duas folgas coladas são erro — é a
+   definição de 5x2 mal distribuído. Com ela, UM par por pessoa é
+   justamente o que foi pedido, e manter o alerta faria o painel acusar
+   de errado o que o próprio painel acabou de gerar: alerta vermelho em
+   todo mundo, todo mês, até ninguém mais olhar para nenhum.
+
+   O segundo par continua sendo erro. E o par que começa no domingo não
+   vale como conjugada: ele atravessa a virada da semana e tira folga de
+   semanas diferentes, que é o que a regra não quer. */
+function escalaValidarRegrasFolga(diasFolga, ano, mesNum, diasNoMes, agrupadas, opcoes) {
   const folgas = diasFolga instanceof Set ? diasFolga : new Set(diasFolga);
   const fa = agrupadas instanceof Set ? agrupadas : new Set(agrupadas || []);
+  const conjugadaOn = opcoes && 'conjugada' in opcoes
+    ? !!opcoes.conjugada
+    : (typeof escalaFolgaConjugada === 'function' ? escalaFolgaConjugada() : false);
   const diaSemana = (d) => new Date(ano, mesNum-1, d).getDay();
   const ehDomingo = (d) => diaSemana(d) === 0;
 
@@ -8531,10 +8540,15 @@ function escalaValidarRegrasFolga(diasFolga, ano, mesNum, diasNoMes, agrupadas) 
     return dom !== null && fa.has(outro) && (diaSemana(outro) === 6 || diaSemana(outro) === 1);
   };
 
-  let coladas = 0;
-  for (const d of folgas) {
+  let coladas = 0, conjugadas = 0;
+  // Em ordem: o par isento tem de ser SEMPRE o mesmo, senão o número de
+  // alertas mudaria conforme a ordem em que o Set devolve os dias.
+  for (const d of [...folgas].sort((x, y) => x - y)) {
     if (!folgas.has(d + 1)) continue;
     if (parDeFA(d, d + 1)) continue;
+    // Um par por pessoa é a folga conjugada do mês — e só o que começa
+    // dentro da semana, nunca no domingo.
+    if (conjugadaOn && conjugadas === 0 && diaSemana(d) !== 0) { conjugadas++; continue; }
     coladas++;
   }
 
@@ -8550,7 +8564,10 @@ function escalaValidarRegrasFolga(diasFolga, ano, mesNum, diasNoMes, agrupadas) 
   const domingos = [...folgas].filter(ehDomingo).length;
 
   return {
-    maxSequencia, coladas, domingos, faInvalidas,
+    maxSequencia, coladas, domingos, faInvalidas, conjugadas,
+    // Pedida e não entregue também é informação: quem ficou sem a
+    // conjugada do mês aparece no relatório, não some.
+    semConjugada: conjugadaOn && conjugadas === 0,
     ok: maxSequencia <= 6 && coladas === 0 && domingos <= 1 && faInvalidas.length === 0,
   };
 }
@@ -8775,9 +8792,15 @@ function escalaMesAnteriorDe(mesISO) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
 }
 
-// Carrega quem teve FA no mês anterior. Guardado em cache por base+mês
-// porque a grade é redesenhada a cada tecla e isso não pode virar uma
-// consulta por redesenho.
+/* Quem teve FOLGA CONJUGADA no mês anterior — duas folgas em dias
+   seguidos.
+
+   Antes isto procurava o código FA, que o motor não escreve mais. Se
+   ficasse como estava, o histórico voltaria vazio para sempre e os dois
+   filtros que dependem dele responderiam "ninguém" com cara de resposta
+   certa. Agora procura o que a regra nova produz: folga encostada em
+   folga. Guardado em cache por base+mês, porque a grade é redesenhada a
+   cada tecla e isso não pode virar uma consulta por redesenho. */
 async function escalaCarregarHistoricoFA() {
   const base = window._escalaBase;
   // Chamada antes da escala carregar não pode derrubar a página inteira:
@@ -8793,12 +8816,18 @@ async function escalaCarregarHistoricoFA() {
   try {
     const { data, error } = await db.from('escala_dia')
       .select('matricula,dia')
-      .eq('base', base).eq('mes', mesAnterior).eq('cenario', escalaCenario()).eq('status', 'FA');
+      .eq('base', base).eq('mes', mesAnterior).eq('cenario', escalaCenario())
+      .in('status', ['F', 'FA']);
     if (error) throw new Error(error.message);
-    const mapa = new Map();
+    const porPessoa = new Map();
     for (const r of (data || [])) {
-      if (!mapa.has(r.matricula)) mapa.set(r.matricula, []);
-      mapa.get(r.matricula).push(r.dia);
+      if (!porPessoa.has(r.matricula)) porPessoa.set(r.matricula, new Set());
+      porPessoa.get(r.matricula).add(Number(r.dia));
+    }
+    const mapa = new Map();
+    for (const [mat, dias] of porPessoa) {
+      const pares = [...dias].filter((d) => dias.has(d + 1)).sort((a, b) => a - b);
+      if (pares.length) mapa.set(mat, pares);
     }
     window._escalaHistoricoFA = mapa;
   } catch (e) {
@@ -8810,7 +8839,7 @@ async function escalaCarregarHistoricoFA() {
   return window._escalaHistoricoFA;
 }
 
-function escalaTeveFANoMesAnterior(matricula) {
+function escalaTeveConjugadaNoMesAnterior(matricula) {
   return (window._escalaHistoricoFA?.get(matricula) || []).length > 0;
 }
 

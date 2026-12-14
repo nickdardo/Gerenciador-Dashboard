@@ -147,7 +147,7 @@ wb.save(${JSON.stringify(entrada)})
     eq(emps.length, 2, 'o motor leu as duas linhas como pessoas');
     eq(emps[0] && emps[0].name, 'ANA PAULA SOUZA', 'com o nome que a fórmula produziu');
     eq(emps[0] && emps[0].ch, 180, 'e a CH que define a meta de folgas do mês');
-    ok(!cel(lido2, 'ESCALA', 'AO6'), 'linha sem problema não escreve nada em CONFERIR');
+    ok(!cel(lido2, 'ESCALA', 'AN6'), 'linha sem problema não escreve nada em CONFERIR');
   }
 
   sec('2b. A saída sai da jornada da carga horária');
@@ -184,11 +184,11 @@ wb.save(${JSON.stringify(entrada)})
 
     /* Primeiro o alarme NA PLANILHA, que é a defesa que age antes do
        upload: a pessoa lê e corrige sem precisar subir nada. */
-    ok(/TEXTO/.test(String(cel(L, 'ESCALA', 'AO7') || '')),
+    ok(/TEXTO/.test(String(cel(L, 'ESCALA', 'AN7') || '')),
       'CONFERIR acusa a matrícula em texto na própria planilha');
-    ok(/não está na aba BD/.test(String(cel(L, 'ESCALA', 'AO9') || '')),
+    ok(/não está na aba BD/.test(String(cel(L, 'ESCALA', 'AN9') || '')),
       'e a matrícula que não existe na BD');
-    ok(/Entrada digitada como TEXTO/.test(String(cel(L, 'ESCALA', 'AO10') || '')),
+    ok(/Entrada digitada como TEXTO/.test(String(cel(L, 'ESCALA', 'AN10') || '')),
       'e a entrada que virou texto');
 
     /* Depois o relato NO PAINEL, para quem subiu assim mesmo. */
@@ -341,9 +341,9 @@ wb.save(${JSON.stringify(entrada)})
 
     /* Pessoa na posição errada: o arquivo fica válido e a escala fica
        errada. É o tipo de engano que só aparece no dia da operação. */
-    ok(/Função de cadastro/.test(String(cel(lido, 'RAMPA', 'AO7') || '')),
+    ok(/Função de cadastro/.test(String(cel(lido, 'RAMPA', 'AN7') || '')),
       'CONFERIR acusa quem foi posto numa posição de outra função');
-    ok(!cel(lido, 'RAMPA', 'AO6'), 'e fica calado quando a função bate');
+    ok(!cel(lido, 'RAMPA', 'AN6'), 'e fica calado quando a função bate');
 
     eq(cel(lido, 'RAMPA', 'A8'), 1003, 'posição que já tinha gente sai com a matrícula preenchida');
     eq(cel(lido, 'RAMPA', 'B8'), 'CARLA MENDES', 'e o nome dela aparece pela mesma fórmula');
@@ -468,9 +468,9 @@ with zipfile.ZipFile(${JSON.stringify(arq)}) as z:
     eq(cel(lido, 'ESCALA', 'G6'), 90, 'com a carga horária junto');
     eq(cel(lido, 'ESCALA', 'B7'), 'WELLINGTON BUSCARATTI',
       'digitada como texto, também traz: a fórmula tenta a forma trocada');
-    ok(/TEXTO/.test(String(cel(lido, 'ESCALA', 'AO7') || '')),
+    ok(/TEXTO/.test(String(cel(lido, 'ESCALA', 'AN7') || '')),
       'mas avisa, porque em texto o painel lê a linha como título de grupo');
-    ok(!cel(lido, 'ESCALA', 'AO6'), 'e fica calada quando está certo');
+    ok(!cel(lido, 'ESCALA', 'AN6'), 'e fica calada quando está certo');
   }
 
   // ═══════════════════════════════════════════════════════════════════

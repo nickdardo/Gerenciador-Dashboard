@@ -152,7 +152,18 @@
     /* Depois das datas ficam só as duas que quase ninguém usa e o
        alarme: fora da vista, porque na maior parte das linhas estão
        vazias. */
-    const C_GOLD = L + 1, C_EQUIPE = L + 2, C_CONF = L + 3;
+    /* A coluna FOLGA AGRUPADA saiu.
+
+       Ela marcava quem tinha direito à folga agrupada — um privilégio
+       pessoa a pessoa, colado ao domingo. A regra virou folga
+       CONJUGADA: duas folgas em dias seguidos, dentro de uma semana,
+       para todo mundo, ligada no painel e não na planilha. A coluna não
+       tinha mais o que responder, e coluna sem resposta é lugar onde
+       alguém marca um X esperando efeito.
+
+       O motor continua lendo o cabeçalho antigo em arquivos que já o
+       tenham: ele procura as colunas pelo nome, não pela posição. */
+    const C_EQUIPE = L + 1, C_CONF = L + 2;
 
     set(1, 1, 'GERENCIADOR DE FOLGAS');
     set(2, 1, subtitulo || `${MESES[mes0]} de ${ano}`);
@@ -199,15 +210,14 @@
 
     /* O que sobrou para depois do mês.
 
-       FOLGA AGRUPADA e EQUIPE são de uso raro, e CONFERIR só tem texto
-       quando há problema. Nenhuma das três merece ocupar a tela ao lado
-       do nome — é justamente a diferença entre uma planilha organizada e
-       uma em que é preciso rolar para saber de quem é a linha.
+       EQUIPE é de uso raro e CONFERIR só tem texto quando há problema.
+       Nenhuma das duas merece ocupar a tela ao lado do nome — é
+       justamente a diferença entre uma planilha organizada e uma em que
+       é preciso rolar para saber de quem é a linha.
 
        O motor as acha aqui porque é onde ele sempre procurou primeiro.
        CONFERIR ele ignora: procura cabeçalhos conhecidos e uma coluna
        que pareça aniversário, e texto não parece data. */
-    set(HDR, C_GOLD, 'FOLGA AGRUPADA');
     set(HDR, C_EQUIPE, 'EQUIPE');
     set(LINHA_DATA, C_CONF, 'CONFERIR');
 
@@ -576,10 +586,10 @@
       [`Modelo gerado para ${MESES[mes0]} de ${ano} (${D} dias).`],
       [],
       ['0. COMO A PLANILHA ESTÁ ORGANIZADA'],
-      ['   Da esquerda para a direita: MATRÍCULA, NOME, FUNÇÃO, ENTRADA, SAÍDA, CH e aí os dias.'],
-      ['   Essas seis colunas e as quatro linhas de cabeçalho ficam congeladas: role o mês até'],
-      ['   o dia 31 que elas continuam na tela. Depois dos dias ficam FOLGA AGRUPADA, EQUIPE e'],
-      ['   CONFERIR, que são de uso raro ou só avisam quando há problema.'],
+      ['   Da esquerda para a direita: MATRÍCULA, NOME, FUNÇÃO, GRUPO, ENTRADA, SAÍDA, CH e aí'],
+      ['   os dias. Essas sete colunas e as quatro linhas de cabeçalho ficam congeladas: role o'],
+      ['   mês até o dia 31 que elas continuam na tela. Depois dos dias ficam EQUIPE e CONFERIR,'],
+      ['   que são de uso raro ou só avisam quando há problema.'],
       [],
       ['1. NÃO MEXA NA LINHA DAS DATAS'],
       ['   O painel acha o mês por ela. Apagar um dia, transformar a data em texto ou'],
@@ -622,8 +632,8 @@
       ['   A coluna CONFERIR avisa quando isso acontece.'],
       [],
       ['6. CÓDIGOS QUE O PAINEL ENTENDE'],
-      ['   F    folga'],
-      ['   FA   folga adicional (vem grudada no F do domingo)'],
+      ['   F    folga — duas em dias seguidos é a folga conjugada da semana'],
+      ['   FA   código antigo de folga agrupada; ainda é lido como folga, mas não se usa mais'],
       ['   L    férias'],
       ['   K    curso / treinamento (conta como dia trabalhado)'],
       ['   AF   afastamento'],
@@ -697,7 +707,7 @@
       id: 'completo',
       nome: 'Completo',
       resumo: 'Uma aba por setor, com vagas em aberto.',
-      detalhe: 'Grupos, equipe, folga agrupada e linhas de vaga ainda sem gente — a vaga também entra na conta da cobertura. Uma aba por setor, todas puxando da mesma BD.',
+      detalhe: 'Grupos, equipe e linhas de vaga ainda sem gente — a vaga também entra na conta da cobertura. Uma aba por setor, todas puxando da mesma BD.',
       indicado: 'Operação com setores que fecham escala separados.',
       abas: ['LIMPEZA', 'RAMPA', 'ADMINISTRATIVO'],
     },
@@ -925,9 +935,8 @@
        nos que precisam ser distinguidos entre si. */
     const larg = { 1: 11, 2: 28, 3: 20, 4: 26, 5: 8, 6: 8, 7: 5 };
     for (const [c, w] of Object.entries(larg)) cols[Number(c) - 1] = { wch: w };
-    cols[aba.L] = { wch: 10 };            // FOLGA AGRUPADA
-    cols[aba.L + 1] = { wch: 8 };         // EQUIPE
-    cols[aba.L + 2] = { wch: 52 };        // CONFERIR
+    cols[aba.L] = { wch: 8 };             // EQUIPE
+    cols[aba.L + 1] = { wch: 52 };        // CONFERIR
     for (let c = COL_CH; c <= COL_CH + 2; c++) cols[c - 1] = { wch: 14 };
     ws['!cols'] = cols;
     /* Congela as seis colunas de identidade e as quatro linhas de

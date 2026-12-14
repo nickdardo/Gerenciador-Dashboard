@@ -3111,12 +3111,11 @@ html, body:has(#app-shell) { overflow-x: auto; overflow-y: hidden; }
 .fg-scope .grid .nm{position:sticky;left:76px;z-index:1;background:var(--surface);text-align:left;padding:0 10px 0 8px;min-width:230px;max-width:270px;border-right:1px solid var(--line)}
 .fg-scope .grid thead .mat,
 .fg-scope .grid thead .nm{z-index:3}
-.fg-scope .nm-btn{all:unset;display:flex;align-items:center;gap:6px;cursor:pointer;width:100%;overflow:hidden;text-overflow:ellipsis;font-weight:500;font-size:12.5px;padding:3px 6px;border-radius:5px;margin-left:-6px}
-.fg-scope .nm-btn span{overflow:hidden;text-overflow:ellipsis}
-.fg-scope .nm-btn .star{flex:none;width:14px;height:14px;color:var(--ink-3);opacity:.35}
-.fg-scope .nm-btn:hover .star{opacity:.9}
-.fg-scope tr.gold .nm-btn{background:linear-gradient(90deg,var(--gold-soft),var(--gold));color:var(--ink)}
-.fg-scope tr.gold .nm-btn .star{color:var(--gold-ink);opacity:1}
+/* O nome era um botão com estrela: clicar marcava a pessoa como dourada,
+   quem tinha direito à folga agrupada. A folga conjugada é de todos, todo
+   mês — não há mais o que marcar, e um botão que não faz nada é pior do
+   que nenhum. Virou texto. */
+.fg-scope .nm-txt{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500;font-size:12.5px}
 .fg-scope .nm .hr{display:block;font:500 11px/1.1 var(--f-mono);color:var(--ink-3);margin-top:-1px}
 /* A célula do nome tem duas linhas (nome + horário) e não cabe nos 28px das
    células de dia, que são de uma linha só. Deixar a linha do corpo crescer

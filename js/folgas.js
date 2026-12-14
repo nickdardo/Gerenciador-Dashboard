@@ -244,6 +244,8 @@ function folgasOverlayHTML() {
           title="Folgas saem do teto de horas da CH — 5 ou 6 no mês">6x1</button>
         <button class="fg-regime-op" type="button" data-regime="5x2" aria-pressed="false"
           title="2 folgas em cada semana, de segunda a domingo">5x2</button>
+        <button class="fg-regime-op" type="button" data-regime="5x2c" aria-pressed="false"
+          title="5x2 com folga conjugada: em uma semana do mês as duas folgas saem juntas, no par de dias que o painel achar melhor">5x2 conjugada</button>
       </div>
       <span class="fg-barmeta" id="fg-file-name"></span>
       <div class="fg-actions">
@@ -289,12 +291,12 @@ function folgasOverlayHTML() {
           <label class="fg-check" for="fg-opt-af"><input type="checkbox" id="fg-opt-af"> AF e CH também contam como folga do mês</label>
         </div>
         <div class="fg-rule">
-          <label>Domingo e folga agrupada</label>
+          <label>Domingo e folga conjugada</label>
           <ul>
             <li>Todo colaborador folga <b>exatamente 1 domingo</b> no mês — nem nenhum, nem dois. Um segundo domingo é erro, mesmo que já venha lançado na planilha. Domingo dentro das férias (L) não conta: quem estava de férias não gastou o domingo dele.</li>
-            <li>Nome dourado: 1 FA no sábado ou na segunda, colada ao domingo de folga.</li>
-            <li>O FA <b>entra na conta das folgas do mês</b>, mas <b>não quebra a sequência</b> de dias trabalhados: ele é o dia extra colado no descanso, não o descanso em si. A sequência é medida de folga a folga, e o próprio dia de FA entra nela.</li>
-            <li>Clique no nome para marcar/desmarcar dourado.</li>
+            <li>No regime <b>5x2 conjugada</b>, cada colaborador tem <b>uma semana do mês com as duas folgas juntas</b>. O painel escolhe a semana e o par de dias mais barato para a operação; sábado+domingo vale, domingo+segunda não, porque atravessa a virada da semana.</li>
+            <li>Não é folga a mais: são as <b>mesmas duas folgas daquela semana</b>, uma colada na outra. O total do mês não muda.</li>
+            <li>O código <b>FA</b> saiu: a conjugada são dois <b>F</b> lado a lado. Planilhas antigas com FA continuam sendo lidas, e ali ele vale como folga.</li>
           </ul>
         </div>
         <div class="fg-rule" id="fg-rule-unknown" hidden>
@@ -339,7 +341,7 @@ function folgasOverlayHTML() {
             <div class="fg-legend">
               <span class="fg-sw c-gen">F</span><span>Folga gerada pelo painel</span>
               <span class="fg-sw c-F">F</span><span>Folga que já estava na escala</span>
-              <span class="fg-sw c-FA">FA</span><span>Folga agrupada (sáb/seg) — não quebra o 6x1</span>
+              <span class="fg-sw c-FA">FA</span><span>Folga agrupada (código antigo)</span>
               <span class="fg-sw c-K">K</span><span>Curso — conta como trabalhado</span>
               <span class="fg-sw c-K c-curso">K</span><span>Curso vindo do arquivo de cursos</span>
               <span class="fg-sw c-AF">AF</span><span>Folga aniversário</span>
@@ -373,7 +375,8 @@ function folgasMontar() {
     const st0 = E.defaultSettings();
     try {
       const salvo = localStorage.getItem('gde_folgas_regime');
-      if (salvo && E.REGIMES[salvo]) st0.regime = salvo;
+      if (salvo === '5x2c') { st0.regime = '5x2'; st0.conjugada = true; }
+      else if (salvo && E.REGIMES[salvo]) st0.regime = salvo;
     } catch (_) {}
     window._fgState = { wb: null, model: null, st: st0, tab: 0, file: '', sample: false, open: new Set(), busy: false, cursos: null, cursosFile: '', prog: null, progFile: '', plano: null };
   }
@@ -419,10 +422,14 @@ function folgasMontar() {
   function renderSummary() {
     const m = S.model; if (!m) { $('#fg-summary').innerHTML = ''; return; }
     const rows = allEmps(m);
-    let gen = 0, fa = 0, err = 0, warn = 0, spreadMax = 0;
+    let gen = 0, conj = 0, err = 0, warn = 0, spreadMax = 0;
     for (const { e, b, g } of rows) {
       gen += e.gen.filter(Boolean).length + e.manual.filter(Boolean).length;
-      fa += e.gen.filter((c) => c === 'FA').length;
+      // Pares de folga gerados: é o que a folga conjugada produz.
+      for (let d = 0; d + 1 < e.gen.length; d++) {
+        const a = e.gen[d] || e.manual[d], b = e.gen[d + 1] || e.manual[d + 1];
+        if (a === 'F' && b === 'F') conj++;
+      }
       err += e.issues.filter((i) => i.lv === 'erro').length; warn += e.issues.filter((i) => i.lv === 'aviso').length;
     }
     for (const s of m.sheets) for (const b of s.blocks) for (const g of b.groups) {
@@ -432,36 +439,50 @@ function folgasMontar() {
     $('#fg-summary').innerHTML = `
       <div class="stat"><span class="k">Mês</span><span class="v">${esc(m.month.label)}</span></div>
       <div class="stat"><span class="k">Abas · colaboradores</span><span class="v">${m.sheets.length}<small>abas</small> ${m.empCount}<small>pessoas</small></span></div>
-      <div class="stat"><span class="k">Folgas lançadas</span><span class="v">${gen}<small>sendo ${fa} FA</small></span></div>
+      <div class="stat"><span class="k">Folgas lançadas</span><span class="v">${gen}<small>${S.st.conjugada ? `${conj} conjugada${conj === 1 ? '' : 's'}` : 'nenhuma conjugada pedida'}</small></span></div>
       <div class="stat ${err ? 'bad' : 'good'}"><span class="k">Regras quebradas</span><span class="v">${err}<small>${warn} aviso${warn === 1 ? '' : 's'}</small></span></div>
       <div class="stat"><span class="k">Maior variação/dia</span><span class="v">${spreadMax}<small>pessoa${spreadMax === 1 ? '' : 's'} no grupo</small></span></div>`;
     const reg = E.REGIMES[E.regimeDe(S.st)];
     const quantas = reg.folgasSemana != null ? `${reg.folgasSemana} folgas por semana (segunda a domingo)` : "folgas pelo teto de horas da CH";
-    $('#fg-rules-hint').textContent = `· ${quantas} · máx. ${S.st.maxRun} dias seguidos · máx. 2 folgas seguidas · exatamente 1 domingo · FA para dourados (não quebra a sequência)`;
+    $('#fg-rules-hint').textContent = `· ${quantas} · máx. ${S.st.maxRun} dias seguidos · máx. 2 folgas seguidas`
+      + ` · exatamente 1 domingo${S.st.conjugada ? ' · uma semana com as folgas conjugadas' : ''}`;
   }
 
   /* O seletor de regime e o subtítulo andam juntos — se divergirem, a tela
      passa a mentir sobre qual regra acabou de rodar. */
+  /* O botão guarda três escolhas — 6x1, 5x2 e 5x2 conjugada —, mas o
+     motor só conhece dois regimes: a conjugada é uma variação de ONDE o
+     5x2 põe as duas folgas da semana, não um regime novo. */
+  const escolhaAtual = () => (E.regimeDe(S.st) === '5x2' && S.st.conjugada ? '5x2c' : E.regimeDe(S.st));
+
   function sincronizarRegime() {
-    const atual = E.regimeDe(S.st);
+    const atual = escolhaAtual();
     document.querySelectorAll('.fg-regime-op').forEach((b) => {
       const meu = b.dataset.regime === atual;
       b.classList.toggle('on', meu);
       b.setAttribute('aria-pressed', meu ? 'true' : 'false');
     });
     const olho = $('#fg-eyebrow');
-    if (olho) olho.textContent = `Escala ${atual} · distribuição automática`;
+    if (olho) {
+      olho.textContent = `Escala ${E.regimeDe(S.st)}${S.st.conjugada ? ' conjugada' : ''} · distribuição automática`;
+    }
   }
 
-  function trocarRegime(regime) {
-    if (!E.REGIMES[regime] || regime === E.regimeDe(S.st)) return;
+  function trocarRegime(escolha) {
+    const regime = escolha === '5x2c' ? '5x2' : escolha;
+    if (!E.REGIMES[regime] || escolha === escolhaAtual()) return;
     S.st.regime = regime;
-    try { localStorage.setItem('gde_folgas_regime', regime); } catch (_) {}
+    S.st.conjugada = escolha === '5x2c';
+    try { localStorage.setItem('gde_folgas_regime', escolha); } catch (_) {}
     sincronizarRegime();
     // Trocar o regime muda quantas folgas cada pessoa tem: sem regerar, a
     // tela ficaria mostrando a distribuição do regime antigo.
     if (S.model) regenerate();
-    else toast(`Regime ${regime}: ${E.REGIMES[regime].desc}. Solte a escala do mês para gerar.`, 5000);
+    else {
+      toast(S.st.conjugada
+        ? 'Regime 5x2 com folga conjugada: 2 folgas por semana e, em uma das semanas, as duas juntas. Solte a escala do mês para gerar.'
+        : `Regime ${regime}: ${E.REGIMES[regime].desc}. Solte a escala do mês para gerar.`, 5000);
+    }
   }
 
   function renderTabs() {
@@ -521,9 +542,16 @@ function folgasMontar() {
     const sun = s.allL ? '<span class="dash">—</span>'
       : s.sun > 1 ? `<span class="cross">${s.sun}</span>`
       : s.sunOff ? '<span class="tick">✓</span>' : '<span class="cross">✗</span>';
-    const fa = !e.gold ? '<span class="dash">·</span>' : s.fa ? '<span class="tick">✓</span>' : '<span class="cross">✗</span>';
+    /* A coluna era do FA e olhava e.gold — o X que vinha da planilha.
+       A coluna FOLGA AGRUPADA saiu, então e.gold é falso em todo mundo e
+       a coluna mostraria um ponto para a escala inteira. Agora ela
+       responde pela conjugada, e só quando ela foi pedida: fora disso
+       não há o que conferir. */
+    const conj = !S.st.conjugada ? '<span class="dash">·</span>'
+      : s.allL ? '<span class="dash">—</span>'
+      : s.conjugadas ? '<span class="tick">✓</span>' : '<span class="cross">✗</span>';
     const seqCls = s.maxRun > S.st.maxRun ? 'cross' : '';
-    return [need, sun, fa, `<span class="${seqCls}">${s.maxRun}</span>`, statusPill(e, key)];
+    return [need, sun, conj, `<span class="${seqCls}">${s.maxRun}</span>`, statusPill(e, key)];
   }
 
   function renderSheet() {
@@ -551,12 +579,11 @@ function folgasMontar() {
         b.prevDates.forEach((d, i) => { html += `<th class="pv ${i === 0 ? 'first' : ''}" title="mês anterior">${d}</th>`; });
         html += `<th class="gap"></th>`;
         for (let d = 0; d < D; d++) html += `<th class="dc ${dow[d] === 0 ? 'sun' : dow[d] === 6 ? 'sat' : ''}"><span class="dn">${d + 1}</span><span class="dw">${WD[dow[d]]}</span></th>`;
-        html += `<th class="st" title="Folgas que contam / necessárias">Folgas</th><th class="st sm" title="Domingos de folga — o certo é exatamente 1 por mês">Dom</th><th class="st sm" title="Folga agrupada">FA</th><th class="st sm" title="Maior sequência trabalhada (o FA não quebra a sequência)">Seq</th><th class="st status">Situação</th></tr></thead><tbody>`;
+        html += `<th class="st" title="Folgas que contam / necessárias">Folgas</th><th class="st sm" title="Domingos de folga — o certo é exatamente 1 por mês">Dom</th><th class="st sm" title="Folga conjugada: uma semana do mês com as duas folgas juntas">Conj.</th><th class="st sm" title="Maior sequência trabalhada">Seq</th><th class="st status">Situação</th></tr></thead><tbody>`;
         g.emps.forEach((e, ei) => {
           const key = `${S.tab}|${bi}|${gi}|${ei}`;
-          html += `<tr class="${e.gold ? 'gold' : ''}" id="r-${esc(key.replace(/\|/g, '-'))}"><td class="mat">${e.mat ?? ''}</td>
-            <td class="nm"><button type="button" class="nm-btn" data-gold="${key}" title="${e.gold ? 'Dourado (tem FA) — clique para desmarcar' : 'Clique para marcar como dourado (FA)'}">
-            <svg class="star" viewBox="0 0 24 24" fill="currentColor"><path d="m12 2 3 7 7 .6-5.3 4.7 1.6 7.2L12 17.8 5.7 21.5l1.6-7.2L2 9.6 9 9z"/></svg><span>${esc(e.name)}</span></button>
+          html += `<tr id="r-${esc(key.replace(/\|/g, '-'))}"><td class="mat">${e.mat ?? ''}</td>
+            <td class="nm"><span class="nm-txt">${esc(e.name)}</span>
             ${e.entrada ? `<span class="hr">${e.entrada}–${e.saida}${e.ch ? ' · ' + e.ch + 'h' : ''}</span>` : ''}</td>`;
           e.prev.forEach((c, i) => { html += `<td class="pv ${i === 0 ? 'first' : ''}"><span class="${codeClass(c)}">${esc(c)}</span></td>`; });
           html += `<td class="gap"></td>`;
@@ -1104,7 +1131,7 @@ function folgasMontar() {
       let next;
       if (man === '·') next = '';
       else if (shown === '') next = 'F';
-      else if (shown === 'F') next = e.gold ? 'FA' : '·';
+      else if (shown === 'F') next = '·';
       else next = '·';
       e.manual[d] = next; e.gen[d] = '';
       E.validate(S.model, S.st);
@@ -1112,8 +1139,6 @@ function folgasMontar() {
       toast(next === '' ? `Dia ${d + 1} liberado para o gerador.` : next === '·' ? `Dia ${d + 1} travado como trabalho — "Gerar de novo" não põe folga aqui.` : `Dia ${d + 1}: ${next} travado. Use "Gerar de novo" para reequilibrar o resto.`, 3000);
       return;
     }
-    const gb = ev.target.closest('[data-gold]');
-    if (gb) { const { e } = findEmp(gb.dataset.gold); e.gold = !e.gold; regenerate(); return; }
     const tg = ev.target.closest('[data-toggle]');
     if (tg) { const k = tg.dataset.toggle; S.open.has(k) ? S.open.delete(k) : S.open.add(k); renderSheet(); return; }
     const cp = ev.target.closest('[data-copy]');

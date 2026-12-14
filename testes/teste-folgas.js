@@ -407,56 +407,80 @@ sec('12. Domingos bloqueados por férias → info, não erro');
   ok(!e.issues.some((i) => i.lv === 'erro' && /domingo/i.test(i.t)), 'não acusa erro de domingo quando é impossível');
 }
 
-/* ================================================= 13. FA / dourado */
-sec('13. Folga agrupada (FA) só de sábado ou segunda, colada no domingo F');
+/* ======================================== 13. Folga conjugada */
+sec('13. Folga conjugada: duas folgas juntas, uma vez no mês');
 {
-  const st = E.defaultSettings();
+  /* Esta seção media a folga agrupada: um código próprio (FA), colado a
+     um domingo de folga, só para quem estivesse marcado como dourado na
+     planilha.
+
+     A regra mudou por decisão da operação: o par agora são dois F
+     comuns, escolhidos pelo painel dentro de uma semana de segunda a
+     domingo, para todo mundo, quando a opção está ligada. O que a
+     seção cobra continua sendo o mesmo risco de antes — o par não pode
+     virar privilégio de alguns nem repetir toda semana. */
+  const st = Object.assign(E.defaultSettings(), { regime: '5x2', conjugada: true });
   const mm = mkMonth(2026, 7);
-  const emps = Array.from({ length: 10 }, () => mkEmp(mm.days, { ch: 180, gold: true }));
+  const emps = Array.from({ length: 10 }, () => mkEmp(mm.days, { ch: 180 }));
   const model = mkModel(2026, 7, [emps]);
   E.generate(model, st, { passes: 5 });
+  E.validate(model, st);
 
-  let comFA = 0;
-  for (const e of emps) {
-    const cod = codigos(model, e);
-    const fas = cod.map((c, d) => (c === 'FA' ? d : -1)).filter((d) => d >= 0);
-    if (fas.length) comFA++;
-    ok(fas.length <= 1, 'no máximo 1 FA por colaborador no mês (veio ' + fas.length + ')');
-    for (const d of fas) {
-      ok(mm.dow[d] === 6 || mm.dow[d] === 1, 'FA no dia ' + (d + 1) + ' cai em sábado ou segunda');
-      const dom = mm.dow[d] === 6 ? d + 1 : d - 1;
-      ok(dom >= 0 && dom < mm.days && cod[dom] === 'F', 'FA do dia ' + (d + 1) + ' tem F no domingo vizinho');
+  const paresDe = (e) => {
+    const c = codigos(model, e); const out = [];
+    for (let d = 0; d + 1 < mm.days; d++) {
+      if (mm.dow[d] === 0) continue;                  // o par não atravessa a virada da semana
+      if ((c[d] === 'F' || c[d] === 'FA') && (c[d + 1] === 'F' || c[d + 1] === 'FA')) out.push(d);
     }
-  }
-  ok(comFA >= 8, 'a maioria dos nomes dourados recebeu FA (' + comFA + ' de ' + emps.length + ')');
-  eq(model.errorCount, 0, 'bloco de dourados sem erros');
+    return out;
+  };
+  let comPar = 0;
+  for (const e of emps) if (paresDe(e).length) comPar++;
+  eq(comPar, emps.length, 'todos recebem a folga conjugada quando a opção está ligada');
+  eq(model.errorCount, 0, 'e o bloco fecha sem erro de regra');
+  eq(emps.reduce((n, e) => n + codigos(model, e).filter((c) => c === 'FA').length, 0), 0,
+    'nenhum FA é escrito: o par são dois F');
 }
 
-sec('14. Não-dourado não recebe FA automático');
+sec('14. Com a conjugada desligada, o par não é forçado');
 {
-  const st = E.defaultSettings();
+  const st = Object.assign(E.defaultSettings(), { regime: '5x2' });
   const mm = mkMonth(2026, 7);
-  const emps = Array.from({ length: 10 }, () => mkEmp(mm.days, { ch: 180, gold: false }));
+  const emps = Array.from({ length: 10 }, () => mkEmp(mm.days, { ch: 180 }));
   const model = mkModel(2026, 7, [emps]);
   E.generate(model, st, { passes: 5 });
-  const totalFA = emps.reduce((s, e) => s + codigos(model, e).filter((c) => c === 'FA').length, 0);
-  eq(totalFA, 0, 'nenhum FA gerado para quem não é dourado');
+  const colados = emps.filter((e) => {
+    const c = codigos(model, e);
+    return c.some((x, d) => d + 1 < mm.days && mm.dow[d] !== 0 && x && c[d + 1]);
+  }).length;
+  ok(colados <= 3, `sem a opção, o par aparece só por acaso da distribuição (${colados} de 10)`);
+  eq(emps.reduce((n, e) => n + codigos(model, e).filter((c) => c === 'FA').length, 0), 0,
+    'e o FA não é escrito em nenhuma hipótese');
 }
 
-sec('15. FA manual em não-dourado gera aviso; FA em dia errado gera erro');
+sec('15. O FA antigo continua sendo lido como folga');
 {
-  const st = E.defaultSettings();
+  /* O código saiu da geração, não da leitura. Mês fechado e planilha
+     antiga têm FA gravado; ali ele vale como folga, em qualquer dia da
+     semana — a exigência de sábado ou segunda era da regra velha e saiu
+     com ela. Se isso voltar a acusar erro, escala já fechada começa a
+     reclamar sozinha. */
+  const st = Object.assign(E.defaultSettings(), { regime: '5x2', conjugada: true });
   const mm = mkMonth(2026, 7);
-  // acha uma quarta-feira
   const quarta = mm.dow.findIndex((d) => d === 3);
   const manual = new Array(mm.days).fill('');
   manual[quarta] = 'FA';
   const e = mkEmp(mm.days, { ch: 180, manual });
   const model = mkModel(2026, 7, [[e]]);
   E.generate(model, st, { passes: 3 });
-  ok(e.issues.some((i) => i.lv === 'erro' && /só sábado ou segunda/.test(i.t)), 'FA em quarta-feira é erro');
-  ok(e.issues.some((i) => i.lv === 'aviso' && /não é dourado/.test(i.t)), 'FA em nome não dourado é aviso');
+  E.validate(model, st);
+  eq(codigos(model, e)[quarta], 'FA', 'o FA lançado à mão continua onde está');
+  ok(!e.issues.some((i) => /só sábado ou segunda/.test(i.t)),
+    'e não é mais acusado por cair numa quarta-feira');
+  ok(!e.issues.some((i) => /dourado/.test(i.t)),
+    'nem por estar num nome que não era dourado — o conceito saiu');
 }
+
 
 /* ========================= 15b. FA não quebra a sequência do 6x1 ========= */
 sec('15b. FA conta na meta, mas não quebra a sequência de dias trabalhados');

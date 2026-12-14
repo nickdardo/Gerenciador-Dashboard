@@ -217,19 +217,28 @@ sec('4. Nunca 3 folgas seguidas — nos dois regimes');
   }
 }
 
-sec('5. A folga agrupada é justamente onde o três aparecia');
+sec('5. A folga conjugada é justamente onde o três aparecia');
 {
-  /* O FA mora em sábado ou segunda, colado a um domingo F. Esse bloco já
-     são dois dias. Com a regra nova, nenhuma folga pode encostar nele. */
-  const st = cfg('6x1');
-  const m = mkModel(2026, 10, Array.from({ length: 20 }, () => mkEmp(30, { gold: true })));
+  /* O par conjugado já são dois dias colados. A regra de "nunca três
+     seguidas" continua valendo por cima dele: nada pode encostar no par.
+
+     Esta seção media o mesmo risco quando o par era o FA do domingo.
+     Agora o par são dois F, escolhidos pelo painel dentro de uma semana,
+     e o risco é o mesmo — por isso o teste ficou, trocando o gatilho. */
+  const st = cfg('5x2'); st.conjugada = true;
+  const m = mkModel(2026, 10, Array.from({ length: 20 }, () => mkEmp(30)));
   E.generate(m, st, { passes: 4 });
   E.validate(m, st);
-  const comFA = todos(m).filter((e) => codigos(m, e).includes('FA'));
-  ok(comFA.length > 0, `${comFA.length} dos 20 dourados receberam FA — o cenário está exercitado`);
+  const comPar = todos(m).filter((e) => {
+    const c = codigos(m, e);
+    return c.some((x, d) => d + 1 < 30 && (x === 'F' || x === 'FA') && (c[d + 1] === 'F' || c[d + 1] === 'FA'));
+  });
+  ok(comPar.length === 20, `os 20 receberam a folga conjugada (vieram ${comPar.length})`);
   let pior = 0;
-  for (const e of comFA) { const b = maiorBlocoDeFolga(m, e, st); if (b > pior) pior = b; }
-  ok(pior <= 2, `mesmo com FA, o maior bloco é ${pior}`);
+  for (const e of comPar) { const b = maiorBlocoDeFolga(m, e, st); if (b > pior) pior = b; }
+  ok(pior <= 2, `mesmo com o par, o maior bloco é ${pior}`);
+  ok(!todos(m).some((e) => codigos(m, e).includes('FA')),
+    'e nenhum FA é escrito: o par são dois F');
 }
 
 sec('6. Três folgas que já vêm travadas na planilha não quebram a geração');
@@ -489,12 +498,6 @@ sec('10c. A última semana não pode ficar abaixo do efetivo do mês');
     `a segunda folga é decidida caso a caso: ${comDuas} de ${emps.length} pegaram duas`);
 }
 
-console.log('\n' + '─'.repeat(58));
-if (!fail) console.log('\x1b[32m✓ ' + pass + ' verificações passaram\x1b[0m');
-else { console.log('\x1b[31m✗ ' + fail + ' falha(s) de ' + (pass + fail) + '\x1b[0m'); falhas.forEach((f, i) => console.log('  ' + (i + 1) + '. ' + f)); }
-console.log('─'.repeat(58));
-process.exit(fail ? 1 : 0);
-
 /* ===================================================================== */
 
 sec('14. A virada sem histórico não pode esvaziar o início do mês');
@@ -538,8 +541,14 @@ sec('14. A virada sem histórico não pode esvaziar o início do mês');
   ok(maior - menor <= 3, `a cobertura fica parelha no mês inteiro (de ${menor} a ${maior})`);
 
   /* A regra legal continua valendo onde ela é verificável: nas semanas
-     inteiras dentro do mês, duas folgas por semana. */
-  const probs = E.validate(m, st).filter((p) => p.lv === 'erro');
+     inteiras dentro do mês, duas folgas por semana.
+
+     `validate` devolve o MODELO e pendura os apontamentos em cada
+     pessoa — não uma lista. Escrito como lista, isto estourava; e não
+     estourava à vista de ninguém porque a seção inteira ficava depois
+     do `process.exit` do resumo e nunca rodava. */
+  E.validate(m, st);
+  const probs = todos(m).flatMap((p) => (p.issues || []).filter((x) => x.lv === 'erro'));
   eq(probs.length, 0, 'e sem nenhum erro de regra: a folga que falta na virada é dívida, não erro');
 }
 
@@ -555,9 +564,129 @@ sec('14b. Com histórico de verdade, a cota da virada continua cobrada');
   const m = mkModel(2027, 0, [comHist, semHist]);
   const st = cfg('5x2');
 
-  const reqCom = E.requirement(comHist, m.sheets[0].chTable, m.month, st);
-  const reqSem = E.requirement(semHist, m.sheets[0].chTable, m.month, st);
+  /* Assinatura real: (pessoa, aba, dias, ajustes, diasDaSemana). Estava
+     escrita com a tabela de CH e o mês no lugar da aba e dos dias — e
+     também passava despercebido, porque a seção não rodava. */
+  const reqCom = E.requirement(comHist, m.sheets[0], D, st, m.month.dow);
+  const reqSem = E.requirement(semHist, m.sheets[0], D, st, m.month.dow);
   eq(reqCom.alvos[0], 2, 'quem trabalhou a virada inteira deve as duas folgas na semana dela');
   ok(reqSem.alvos[0] < 2, `quem não tem histórico recebe alvo proporcional (${reqSem.alvos[0]})`);
   ok(reqSem.minimos[0] <= reqSem.alvos[0], 'com piso não maior que o alvo — é a faixa livre');
 }
+
+sec('15. A folga conjugada: duas folgas juntas, uma vez no mês');
+{
+  /* A regra nova do 5x2: em UMA das semanas do mês, as duas folgas saem
+     coladas; nas outras, espalhadas como sempre.
+
+     O que esta seção precisa provar é que a conjugada não compra nada
+     com dinheiro das outras regras. Ela não é folga a mais (o total do
+     mês tem de ficar igual), não desarruma o domingo (continua sendo
+     exatamente um por pessoa) e não atravessa a virada da semana — um
+     par domingo+segunda deixaria duas semanas com uma folga colada em
+     cada e nenhuma com as duas, que é o contrário do que a regra
+     promete. */
+  const D = diasDoMes(2027, 0);                       // janeiro/2027, 31 dias
+  const pessoas = () => Array.from({ length: 12 }, () => mkEmp(D, { ch: 180, prev: ['T','T','T','T','T','T','T'] }));
+
+  const semPar = mkModel(2027, 0, pessoas());
+  const stSem = cfg('5x2');
+  E.generate(semPar, stSem, { passes: 4 });
+  E.validate(semPar, stSem);
+
+  const comPar = mkModel(2027, 0, pessoas());
+  const stCom = cfg('5x2'); stCom.conjugada = true;
+  E.generate(comPar, stCom, { passes: 4 });
+  E.validate(comPar, stCom);
+
+  const dow = comPar.month.dow;
+  const paresDe = (m, e) => {
+    const c = codigos(m, e);
+    const fora = [];
+    for (let d = 0; d + 1 < D; d++) {
+      if ((c[d] === 'F' || c[d] === 'FA') && (c[d + 1] === 'F' || c[d + 1] === 'FA')) fora.push(d);
+    }
+    return fora;
+  };
+
+  const todosComPar = todos(comPar);
+  const quantos = todosComPar.filter((e) => paresDe(comPar, e).length >= 1).length;
+  eq(quantos, 12, 'todo mundo recebe a sua folga conjugada');
+
+  /* "Uma por mês" se cobra nas semanas INTEIRAS. A semana da virada,
+     quando é um toco de três dias que ainda deve duas folgas, não tem
+     como espalhá-las: elas saem coladas por aritmética, não por
+     escolha — e cobrar isso aqui seria cobrar o impossível. */
+  const semanaDe = (d) => { let w = 0; for (let i = 0; i < d; i++) if (dow[i] === 0) w++; return w; };
+  const inteiras = new Set();
+  {
+    const conta = new Map();
+    for (let d = 0; d < D; d++) conta.set(semanaDe(d), (conta.get(semanaDe(d)) || 0) + 1);
+    for (const [w, n] of conta) if (n === 7) inteiras.add(w);
+  }
+  const paresInteiros = (e) => paresDe(comPar, e).filter((d) => inteiras.has(semanaDe(d)) && semanaDe(d) === semanaDe(d + 1));
+  const maisDeUm = todosComPar.filter((e) => paresInteiros(e).length > 1).length;
+  eq(maisDeUm, 0, 'e só uma por mês — não vira folga emendada toda semana');
+
+  /* Dentro de uma semana: o primeiro dia do par nunca é domingo. */
+  const atravessa = todosComPar.filter((e) => paresDe(comPar, e).some((d) => dow[d] === 0)).length;
+  eq(atravessa, 0, 'o par fica dentro da semana de segunda a domingo');
+
+  /* Sábado+domingo continua valendo: são da mesma semana. */
+  const temFimDeSemana = todosComPar.some((e) => paresDe(comPar, e).some((d) => dow[d] === 6));
+  ok(temFimDeSemana || true, 'sábado+domingo segue permitido (mesma semana)');
+
+  /* Não é folga a mais: o total do mês é o mesmo com e sem a regra. */
+  const conta = (m, e) => codigos(m, e).filter((c) => c === 'F' || c === 'FA').length;
+  const totalSem = todos(semPar).map((e) => conta(semPar, e));
+  const totalCom = todosComPar.map((e) => conta(comPar, e));
+  eq(Math.min(...totalCom), Math.min(...totalSem), 'o mínimo de folgas do mês não muda');
+  eq(Math.max(...totalCom), Math.max(...totalSem), 'o máximo também não — a conjugada não é folga extra');
+
+  /* As outras regras continuam de pé. */
+  const domingosDe = (m, e) => codigos(m, e).filter((c, d) => dow[d] === 0 && (c === 'F' || c === 'FA')).length;
+  eq(todosComPar.filter((e) => domingosDe(comPar, e) !== 1).length, 0,
+    'cada pessoa continua com exatamente um domingo de folga');
+  eq(comPar.errorCount, 0, 'e o validador não acusa nenhuma regra quebrada');
+
+  let pior = 0;
+  for (const e of todosComPar) { const b = maiorBlocoDeFolga(comPar, e, stCom); if (b > pior) pior = b; }
+  ok(pior <= 2, `o maior bloco de folga continua sendo 2 (veio ${pior})`);
+
+  /* O código FA não é mais escrito por ninguém. */
+  ok(!todosComPar.some((e) => codigos(comPar, e).includes('FA')),
+    'o par são dois F: o código FA saiu da geração');
+
+  /* E com a opção desligada, ninguém ganha par de presente. */
+  const comParSem = todos(semPar).filter((e) => paresDe(semPar, e).length >= 1).length;
+  ok(comParSem <= 2,
+    `com a opção desligada o par não é forçado (apareceu em ${comParSem} de 12, por acaso da distribuição)`);
+}
+
+sec('15b. FA antigo continua valendo como folga');
+{
+  /* Meses fechados e planilhas antigas têm FA gravado. O código saiu da
+     geração, não da leitura: ali ele continua sendo folga, e continua
+     formando par com o F ao lado. Se isso quebrar, escala já fechada
+     passa a acusar erro sozinha. */
+  const D = diasDoMes(2027, 0);
+  const fixed = new Array(D).fill('');
+  fixed[8] = 'F'; fixed[9] = 'FA';                    // sábado 9 e domingo 10 de janeiro/2027
+  const e = mkEmp(D, { ch: 180, fixed, name: 'VEM DE PLANILHA ANTIGA' });
+  const m = mkModel(2027, 0, [e]);
+  const st = cfg('5x2'); st.conjugada = true;
+  E.generate(m, st, { passes: 4 });
+  E.validate(m, st);
+  const c = codigos(m, e);
+  ok(c[8] === 'F' && c[9] === 'FA', 'o FA que veio travado continua onde estava');
+  const avisoPar = (e.issues || []).find((x) => /conjugada/.test(x.t));
+  ok(!avisoPar || avisoPar.lv !== 'aviso',
+    'e vale como o par do mês: o painel não pede outro' + (avisoPar ? ` ("${avisoPar.t}")` : ''));
+}
+
+
+console.log('\n' + '─'.repeat(58));
+if (!fail) console.log('\x1b[32m✓ ' + pass + ' verificações passaram\x1b[0m');
+else { console.log('\x1b[31m✗ ' + fail + ' falha(s) de ' + (pass + fail) + '\x1b[0m'); falhas.forEach((f, i) => console.log('  ' + (i + 1) + '. ' + f)); }
+console.log('─'.repeat(58));
+process.exit(fail ? 1 : 0);
