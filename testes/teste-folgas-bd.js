@@ -782,6 +782,62 @@ with zipfile.ZipFile(${JSON.stringify(arq)}) as z:
     eq(v('F8'), 6, 'e no dia seguinte, 2 + 2 + 2');
   }
 
+  // ═══════════════════════════════════════════════════════════════════
+  sec('15. CONFERIR acusa a ilha: dia trabalhado sozinho entre duas folgas');
+  {
+    /* O relato veio com um print: sábado de folga, domingo trabalhado,
+       segunda de folga — cinco pessoas do mesmo turno no mesmo desenho.
+       O dia espremido é o que mais vira atestado, e some do fim de
+       semana, que já é onde há menos gente no posto.
+
+       O motor passou a evitar o desenho ao gerar, mas a planilha é
+       preenchida à mão e circula fora do painel. Por isso a conta está
+       na própria célula: SUMPRODUCT varre as três janelas deslizantes
+       (folga · trabalhado · folga) de uma vez, e a segunda conta filtra
+       pelo cabeçalho do dia do meio, que já traz SÁB e DOM.
+
+       Aqui o teste vale pelo RECÁLCULO: o openpyxl apaga o valor em
+       cache e o LibreOffice é obrigado a calcular. Se a fórmula tiver
+       erro de sintaxe ou de faixa, o resultado não bate. */
+    const wb = FM.construir("grupos", { ano: 2027, mes0: 0, base: "GRU", efetivo: EFETIVO });
+    // Janeiro/2027 começa numa sexta, então H = dia 1 e a coluna do dia
+    // d é H+(d-1). Linhas de gente começam na 6.
+    const colDia = (d) => XLSX.utils.encode_col(7 + d - 1);
+    const linha = (lin, mat, dias) => {
+      const e = [['ESCALA', `A${lin}`, String(mat)], ['ESCALA', `E${lin}`, 'datetime.time(6, 0)']];
+      for (const d of dias) e.push(['ESCALA', `${colDia(d)}${lin}`, '"F"']);
+      return e;
+    };
+    const buf = preencherERecalcular(wb, [
+      ...linha(6, 1001, [23, 25]),        // sáb 23 · DOM 24 espremido · seg 25
+      ...linha(7, 1002, [13, 15]),        // qua 13 · qui 14 espremida · sex 15
+      ...linha(8, 1003, [9, 10, 17, 24]), // par colado e folgas espalhadas: nenhuma ilha
+      ...linha(9, 1001, [2, 4, 16, 23]),  // sáb 2 · DOM 3 espremido · seg 4
+      /* O segundo desenho do print, e o que separa a fórmula certa da
+         quase-certa: a folga que ABRE a ilha cai na sexta, dia de semana,
+         e quem está espremido é o SÁBADO. Uma fórmula que olhasse o dia
+         da primeira folga em vez do dia do meio acusaria a ilha, mas sem
+         o agravante — e passaria por boa. */
+      ...linha(10, 1002, [8, 10, 17, 24]), // sex 8 · SÁB 9 espremido · dom 10
+    ], 'ilhas');
+    const rec = XLSX.read(new Uint8Array(buf), { type: 'array' });
+    const conf = (lin) => ((rec.Sheets.ESCALA[`AN${lin}`] || {}).v ?? null);
+
+    ok(/fim de semana/.test(String(conf(6))),
+      'folga no sábado e na segunda, com o domingo trabalhado, é acusada como ilha de fim de semana'
+      + ` (veio ${JSON.stringify(conf(6))})`);
+    ok(/sozinho/.test(String(conf(7))) && !/fim de semana/.test(String(conf(7))),
+      'a do meio da semana também é acusada, sem o agravante do fim de semana'
+      + ` (veio ${JSON.stringify(conf(7))})`);
+    eq(conf(8), '', 'folgas coladas ou espalhadas não são ilha — não há dia espremido');
+    ok(/fim de semana/.test(String(conf(9))),
+      'e a varredura pega o começo do mês, não só o meio' + ` (veio ${JSON.stringify(conf(9))})`);
+    ok(/fim de semana/.test(String(conf(10))),
+      'sexta e domingo de folga, com o SÁBADO espremido, também é ilha de fim de semana'
+      + ' — o que conta é o dia do meio, não o da primeira folga'
+      + ` (veio ${JSON.stringify(conf(10))})`);
+  }
+
   limpar();
   console.log('');
   if (fail) { console.log(`\x1b[31m✗ ${fail} falha(s) de ${pass + fail}\x1b[0m`); process.exit(1); }

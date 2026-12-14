@@ -2840,6 +2840,12 @@ function escalaLinhaColabHTML(c, ci, ctx) {
       ? `${regras.coladas} par(es) de folgas coladas além da conjugada do mês`
       : `${regras.coladas} par(es) de folgas coladas`);
   }
+  if (regras.ilhas && regras.ilhas.length) {
+    const dias = regras.ilhas.join(', ');
+    alertas.push(regras.ilhasFds.length
+      ? `dia ${dias} trabalhado sozinho entre duas folgas, em fim de semana`
+      : `dia ${dias} trabalhado sozinho entre duas folgas`);
+  }
   regras.faInvalidas.forEach(f => alertas.push(`FA no dia ${f.dia}: ${f.motivo}`));
   const marcaRegra = alertas.length
     ? `<span style="color:${regras.maxSequencia > 6 || regras.domingos === 0 ? '#fc8181' : 'var(--amber)'};margin-left:3px">${escalaIconeSolto('alert', 10)}</span>`
@@ -8563,8 +8569,25 @@ function escalaValidarRegrasFolga(diasFolga, ano, mesNum, diasNoMes, agrupadas, 
 
   const domingos = [...folgas].filter(ehDomingo).length;
 
+  /* A ILHA: um dia trabalhado sozinho entre duas folgas.
+
+     O motor evita o desenho quando gera, mas aqui a escala pode ter sido
+     digitada, importada de planilha ou remendada à mão depois — e é
+     exatamente aí que a ilha aparece. A tela acusa e não conserta: quem
+     marcou pode ter tido motivo, e desfazer marcação de gente é decisão
+     de quem está olhando, não da validação.
+
+     Conta separado a ilha de fim de semana porque é a que pesa: o dia
+     espremido cai onde já há menos gente no posto. */
+  const ilhas = [];
+  for (let d = 1; d + 2 <= diasNoMes; d++) {
+    if (folgas.has(d) && !folgas.has(d + 1) && folgas.has(d + 2)) ilhas.push(d + 1);
+  }
+  const ilhasFds = ilhas.filter((d) => diaSemana(d) === 0 || diaSemana(d) === 6);
+
   return {
     maxSequencia, coladas, domingos, faInvalidas, conjugadas,
+    ilhas, ilhasFds,
     // Pedida e não entregue também é informação: quem ficou sem a
     // conjugada do mês aparece no relatório, não some.
     semConjugada: conjugadaOn && conjugadas === 0,

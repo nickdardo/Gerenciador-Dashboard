@@ -577,6 +577,87 @@ sec('15d. O gerador não cria escala que quebre a nova regra');
   }
 }
 
+sec('15f. A ilha: um dia trabalhado sozinho entre duas folgas');
+{
+  /* O relato trouxe um print: sábado de folga, domingo trabalhado,
+     segunda de folga — e o mesmo desenho em cinco pessoas do turno. O
+     dia espremido é o que mais vira atestado, e some justamente do fim
+     de semana, que já é onde há menos gente no posto.
+
+     Duas cobranças aqui, porque são dois problemas diferentes:
+     o motor não deve CRIAR o desenho, e a validação deve ACUSAR o que
+     foi digitado à mão — marcação de gente o motor não desfaz. */
+  const st = E.defaultSettings();
+  const mm = mkMonth(2027, 0);   // mkMonth usa mês base zero: 0 = janeiro
+
+  const ilhasDe = (model, e) => {
+    const cod = codigos(model, e);
+    const fora = (d) => d >= 0 && d < cod.length && !!cod[d] && cod[d] !== '·';
+    const out = [];
+    for (let d = 0; d + 2 < cod.length; d++) if (fora(d) && !fora(d + 1) && fora(d + 2)) out.push(d + 2);
+    return out;
+  };
+
+  // 1. Gerando do zero, com o sábado já marcado à mão em todo mundo —
+  //    que é o caminho real: a estação marca o fim de semana e manda
+  //    completar. Era aqui que a ilha nascia.
+  {
+    const emps = Array.from({ length: 12 }, () => mkEmp(mm.days, { ch: 180, prev: ['', '', '', '', '', '', ''] }));
+    const model = mkModel(2027, 0, [emps]);
+    model.sheets[0].chTable = [{ ch: 180, maxH: 150, jorn: 6 }];
+    for (const e of emps) e.manual[22] = 'F';   // 23/01/2027 é sábado
+    E.generate(model, Object.assign({}, st, { regime: '5x2' }), { passes: 4 });
+    const total = emps.reduce((a, e) => a + ilhasDe(model, e).length, 0);
+    ok(total === 0, 'com o sábado marcado à mão, o motor completa a semana sem criar ilha'
+      + (total ? ` (vieram ${total})` : ''));
+  }
+
+  // 2. O mesmo no modo conjugada: o par não pode nascer a um dia de
+  //    outra folga, senão ele mesmo vira a ponta da ilha.
+  {
+    const emps = Array.from({ length: 12 }, () => mkEmp(mm.days, { ch: 180, prev: ['', '', '', '', '', '', ''] }));
+    const model = mkModel(2027, 0, [emps]);
+    model.sheets[0].chTable = [{ ch: 180, maxH: 150, jorn: 6 }];
+    for (const e of emps) e.manual[22] = 'F';
+    E.generate(model, Object.assign({}, st, { regime: '5x2', conjugada: true }), { passes: 4 });
+    const total = emps.reduce((a, e) => a + ilhasDe(model, e).length, 0);
+    const comPar = emps.filter((e) => e.stat && e.stat.conjugadas).length;
+    ok(total === 0, 'no modo conjugada o par também não forma ilha' + (total ? ` (vieram ${total})` : ''));
+    ok(comPar >= 10, `e a conjugada continua saindo para quase todos (${comPar} de 12)`);
+  }
+
+  // 3. Digitada à mão, a ilha é ACUSADA — não corrigida.
+  {
+    const emps = [mkEmp(mm.days, { ch: 180, prev: ['', '', '', '', '', '', ''] }),
+                  mkEmp(mm.days, { ch: 180, prev: ['', '', '', '', '', '', ''] })];
+    const model = mkModel(2027, 0, [emps]);
+    model.sheets[0].chTable = [{ ch: 180, maxH: 150, jorn: 6 }];
+    // 23/01 sábado, 24 domingo, 25 segunda.
+    emps[0].manual[22] = 'F'; emps[0].manual[24] = 'F';
+    // 13/01 quarta, 14 quinta, 15 sexta — ilha na quinta, fora do fim de semana.
+    emps[1].manual[12] = 'F'; emps[1].manual[14] = 'F';
+    E.generate(model, Object.assign({}, st, { regime: '5x2' }), { passes: 4 });
+    E.validate(model, Object.assign({}, st, { regime: '5x2' }));
+
+    const aviso = (e) => (e.issues || []).find((i) => /sozinho entre duas folgas/.test(i.t));
+    const a0 = aviso(emps[0]), a1 = aviso(emps[1]);
+    ok(!!a0, 'a ilha marcada à mão aparece nos avisos');
+    ok(!!a0 && /24 \(domingo\)/.test(a0.t), 'com o dia e o nome do dia da semana: ' + (a0 ? a0.t : '—'));
+    /* Fim de semana entra como ERRO, junto das regras quebradas: é a do
+       relato, cai onde há menos gente no posto e some o fim de semana
+       inteiro de quem emenda. Meio de semana fica em aviso — incomoda
+       menos e nem sempre é descuido. */
+    ok(!!a0 && a0.lv === 'erro', 'a de fim de semana entra junto das regras quebradas');
+    ok(!!a1 && a1.lv === 'aviso', 'a do meio da semana fica um degrau abaixo, como aviso');
+    ok(emps[0].stat.ilhas >= 1 && emps[0].stat.ilhasFds >= 1,
+      'a contagem fica na estatística, para a tela poder usar');
+    ok(emps[1].stat.ilhasFds === 0, 'e a do meio da semana não é contada como de fim de semana');
+    // A marcação da pessoa continua intacta: a validação acusa, não conserta.
+    const cod = codigos(model, emps[0]);
+    ok(cod[22] === 'F' && cod[24] === 'F', 'e as duas folgas digitadas continuam onde foram postas');
+  }
+}
+
 sec('15e. quebraSequencia() exposta pelo motor');
 {
   const st = E.defaultSettings();

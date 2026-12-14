@@ -828,7 +828,33 @@
   // propósito: o solver nunca deve furar a meta de folgas nem o 6x1 para
   // evitar um segundo domingo — se a planilha já vier com dois fixos, ele
   // aceita e a validação acusa, em vez de estragar o resto da escala.
-  const BIG = 1e6, SHORT = 1e5, SUNPEN = 5e4, SUN2PEN = 4e4, CONJPEN = 2e4, EXTRA = 300, ADJ = 60, GAP1 = 8;
+  /* GAP1 e GAP1F cobram a ILHA: folga · UM dia trabalhado · folga.
+
+     É o desenho que a operação pede para evitar — o dia do meio, espremido
+     entre dois descansos, é o que mais vira atestado, e no fim de semana
+     ele cai justamente onde já há menos gente no posto.
+
+     Os dois valores vivem na escala do costDay, que mede equilíbrio de
+     carga entre os dias e vale algo entre 5 e 20 pontos, não na escala de
+     BIG/SHORT — por isso 60 aqui não é um número grande: são cerca de três
+     dias de diferença de carga. Em 8, o valor antigo, a multa quase não
+     era sentida.
+
+     60 é o ponto onde a curva para. Medido em 15 cenários (meses que
+     começam em dias diferentes, férias, curso, afastamento, conjugada,
+     6x1, grupos de 2 a 29): 16 → 20 ilhas, 24 → 14, 40 → 7, 60 → 6, e de
+     60 em diante nada muda. O preço é o equilíbrio diário ficar um pouco
+     menos parelho — desvio da curva de gente no posto sobe de 1,85 para
+     2,23 —, e num dos quinze o pior dia do mês perde uma pessoa. As
+     folgas de cada um, o domingo único e a cota semanal não mudam.
+
+     GAP1 olha para trás — a segunda folga da ilha é a que está sendo
+     decidida. GAP1F olha para os dois lados e enxerga folga que o solver
+     não escolheu: férias, curso, marcação da planilha e o par conjugado.
+     Sem ele a ilha se formava de graça contra qualquer folga já travada,
+     que é de onde vinham quase todas. */
+  const BIG = 1e6, SHORT = 1e5, SUNPEN = 5e4, SUN2PEN = 4e4, CONJPEN = 2e4, EXTRA = 300, ADJ = 60,
+    GAP1 = 60, GAP1F = 60;
 
 /* Não há um ADJ especial para a conjugada, e isso foi medido antes de
    ficar assim.
@@ -945,6 +971,13 @@
     function dp(forced) {
       const Kc = need + 8;
       const R = maxRun + 1;
+      /* Folga que o solver não escolhe: férias, curso, marcação da
+         planilha — e o par conjugado, que chega aqui como dia forçado.
+         O par tinha de entrar: enquanto não entrava, a ilha se formava
+         encostando nele, e era a única que sobrava no modo conjugada. */
+      const offFixo = (d) => d >= 0 && d < D && (isOff(d) || !!(forced && forced[d]));
+      const gapFixed = (d) => ((offFixo(d + 2) && !offFixo(d + 1))
+        || (offFixo(d - 2) && !offFixo(d - 1)) ? GAP1F : 0);
       // `s` = já folgou algum domingo. O excedente não é contado no estado e
       // sim cobrado na hora: cada domingo depois do primeiro paga SUN2PEN.
       // Contar "0, 1, 2+" no estado não servia — o 2 virava absorvente e o
@@ -1032,7 +1065,7 @@
           relax(idx(Math.min(run + 1, maxRun), k, s, 0, proxW(false)), c0 + (over ? BIG : 0) + fechaCota(false), 0);
           // folgar
           if (k + 1 <= Kc && !cotaCheia) {
-            const pen = costDay[d] + (fr ? ADJ : 0) + adjFixed(d)
+            const pen = costDay[d] + (fr ? ADJ : 0) + adjFixed(d) + gapFixed(d)
               + (run === 1 && !(pr.unknown && d - 2 < 0) ? GAP1 : 0);
             relax(idx(0, k + 1, s || (dow[d] === 0 ? 1 : 0), maisUma(fr), proxW(true)),
               c0 + pen + domExtra(s, dow[d] === 0) + tresSeguidas(fr) + fechaCota(true), 1);
@@ -1096,9 +1129,14 @@
     if (conjugadaOn) {
       /* Par que já veio da planilha (férias coladas não contam — o que
          interessa é folga encostada em folga) não é substituído. */
+      const ehOff = (d) => d >= 0 && d < D && (fx[d].k === 'offC' || fx[d].k === 'offX');
       const jaTemPar = fx.some((x, d) => d + 1 < D
         && (x.k === 'offC' || x.k === 'offX') && (fx[d + 1].k === 'offC' || fx[d + 1].k === 'offX'));
       if (!jaTemPar) {
+        /* Tentei também escolher o par comparando as ESCALAS prontas,
+           contando as ilhas de cada resultado. Não mudou um número
+           sequer das quinze medições — o filtro de candidato abaixo já
+           pega o que havia para pegar —, então ficou de fora. */
         let best = dp(null); best.cost += CONJPEN;
         let melhorDaSemana = -1, custoDaSemana = Infinity;
         const tentar = () => {
@@ -1108,11 +1146,18 @@
           if (r.cost < best.cost) best = r;
           melhorDaSemana = -1; custoDaSemana = Infinity;
         };
+        /* O par não pode nascer a um dia de distância de outra folga:
+           folga · dia trabalhado · par é a mesma ilha que a multa evita
+           no resto do mês, e era de onde vinha quase todo o resíduo no
+           modo conjugada. Aqui vale como preço, não como proibição: se
+           a semana inteira só tiver candidatos assim, o par ainda sai —
+           perder a conjugada do mês seria pior que a ilha. */
+        const ilhaAoLado = (d) => (ehOff(d - 2) && !ehOff(d - 1)) || (ehOff(d + 3) && !ehOff(d + 2));
         for (let d = 0; d + 1 < D; d++) {
           /* Domingo é o último dia da semana: um par que começa nele
              atravessa a virada. */
           if (dow[d] !== 0 && fx[d].k === 'free' && fx[d + 1].k === 'free') {
-            const c = costDay[d] + costDay[d + 1];
+            const c = costDay[d] + costDay[d + 1] + (ilhaAoLado(d) ? GAP1F * 2 : 0);
             if (c < custoDaSemana) { custoDaSemana = c; melhorDaSemana = d; }
           }
           if (dow[d] === 0) tentar();
@@ -1316,10 +1361,56 @@
             list.push({ lv: 'aviso', t: `${pares.length} semanas com folgas conjugadas — o combinado é 1 por mês` });
           }
         }
+        /* A ILHA: folga, UM dia trabalhado, folga.
+
+           O solver evita o desenho, mas não manda em folga marcada na
+           planilha nem em férias, curso e afastamento — e é aí que a
+           ilha aparece. Por isso ela é acusada e não corrigida: quem
+           digitou pode ter tido motivo, e o lugar de decidir é a tela.
+
+           O dia do meio sai nomeado porque a conversa é sobre ele: o
+           fim de semana é o caso que pesa, já que o dia espremido cai
+           onde há menos gente no posto. */
+        const DIA_SEM = ['domingo', 'segunda', 'terça', 'quarta', 'quinta', 'sexta', 'sábado'];
+        // Qualquer dia em que a pessoa não aparece: folga, férias, curso,
+        // afastamento. Do ponto de vista de quem fica no posto, e de quem
+        // pensa em emendar, os quatro são a mesma coisa.
+        const foraDoPosto = (d) => {
+          if (d < 0 || d >= D) return false;
+          const k = kind(codes[d], st);
+          return k === 'offC' || k === 'offX';
+        };
+        const ilhas = [];
+        for (let d = 0; d + 2 < D; d++) {
+          const meio = d + 1;
+          if (foraDoPosto(d) && !foraDoPosto(meio) && foraDoPosto(d + 2)) ilhas.push(meio);
+        }
+        if (ilhas.length) {
+          const fds = ilhas.filter((d) => dow[d] === 0 || dow[d] === 6);
+          const meio = ilhas.filter((d) => dow[d] !== 0 && dow[d] !== 6);
+          const lista1 = (ds) => ds.map((d) => `${d + 1} (${DIA_SEM[dow[d]]})`).join(', ');
+          /* A de fim de semana entra como ERRO, junto das regras
+             quebradas: é a do relato, cai onde há menos gente no posto e
+             some o fim de semana inteiro de quem emenda. A de meio de
+             semana fica em aviso — incomoda menos e nem sempre é descuido. */
+          if (fds.length) {
+            list.push({ lv: 'erro',
+              t: `${fds.length === 1 ? 'Dia de fim de semana trabalhado sozinho entre duas folgas'
+                : `${fds.length} dias de fim de semana trabalhados sozinhos entre duas folgas`}`
+                + `: ${lista1(fds)} — é onde mais falta gente no posto` });
+          }
+          if (meio.length) {
+            list.push({ lv: 'aviso',
+              t: `${meio.length === 1 ? 'Dia trabalhado sozinho entre duas folgas'
+                : `${meio.length} dias trabalhados sozinhos entre duas folgas`}: ${lista1(meio)}` });
+          }
+        }
         if (!e.req.known) list.push({ lv: 'info', t: `Carga horária ${e.ch ?? '—'} não está na tabela CH; usei ${e.req.required} folgas` });
         const hours = e.req.maxH != null ? (e.ch - e.req.jorn * counted) : null;
         e.stat = { counted, offs, required: e.req.required, maxRun: maxSeen, sunOff, sun: sunDays.length,
-          fa: pares.length, conjugadas: pares.length, faLegado: faDays.length, hours, maxH: e.req.maxH, allL };
+          fa: pares.length, conjugadas: pares.length, faLegado: faDays.length,
+          ilhas: ilhas.length, ilhasFds: ilhas.filter((d) => dow[d] === 0 || dow[d] === 6).length,
+          hours, maxH: e.req.maxH, allL };
         e.issues = list;
         issues += list.filter((x) => x.lv === 'erro').length;
       }

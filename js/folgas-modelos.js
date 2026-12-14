@@ -298,6 +298,25 @@
           + `"Função de cadastro ("&${busca(lin, 3)}&") diferente da que esta posição pede",`
         : '';
       const fecha = opts.funcaoPosicao ? ')' : '';
+      /* A ILHA, conferida pela própria planilha.
+
+         É um dia trabalhado sozinho entre duas folgas — o desenho que a
+         operação pede para evitar, porque o dia do meio é o que mais
+         vira atestado. O motor já não o produz, mas aqui a escala pode
+         ser preenchida à mão, e a planilha precisa acusar sozinha, sem
+         depender de subir para o painel.
+
+         SUMPRODUCT varre as três janelas deslizantes de uma vez: dia de
+         folga, dia seguinte trabalhado, terceiro dia de folga. A segunda
+         conta filtra pelo cabeçalho do dia do meio, que já traz SÁB e
+         DOM na linha ${HDR} — e é a de fim de semana que pesa, porque cai
+         onde há menos gente no posto. */
+      const janela = (desl) => `${colLetra(C0 + desl)}${lin}:${colLetra(C0 + D - 3 + desl)}${lin}`;
+      const meioHdr = `${colLetra(C0 + 1)}$${HDR}:${colLetra(C0 + D - 2)}$${HDR}`;
+      const ilhas = `SUMPRODUCT((${janela(0)}<>"")*(${janela(1)}="")*(${janela(2)}<>""))`;
+      const ilhasFds = `SUMPRODUCT((${janela(0)}<>"")*(${janela(1)}="")*(${janela(2)}<>"")`
+        + `*((${meioHdr}="SÁB")+(${meioHdr}="DOM")))`;
+
       formulas.push([lin, C_CONF,
         `IF(AND(${A}="",${cEnt}${lin}=""),"",`
         + `IF(ISTEXT(${A}),"Matrícula como TEXTO — o painel vai ler esta linha como título de grupo",`
@@ -305,7 +324,9 @@
         + `IF(COUNTIF(BD!$B:$B,${A})>1,"Matrícula repetida na aba BD",`
         + `IF(ISTEXT(${cEnt}${lin}),"Entrada digitada como TEXTO — o painel vai ler esta linha sem horário",`
         + `IF(AND(${A}<>"",${cEnt}${lin}=""),"Falta o horário de entrada",`
-        + fnPos + `""))))))` + fecha]);
+        + `IF(${ilhasFds}>0,${ilhasFds}&" dia(s) de fim de semana trabalhado(s) sozinho(s) entre duas folgas",`
+        + `IF(${ilhas}>0,${ilhas}&" dia(s) trabalhado(s) sozinho(s) entre duas folgas",`
+        + fnPos + `""))))))))` + fecha]);
       horas.push([lin, C_ENT], [lin, C_SAI]);
     }
 

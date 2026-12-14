@@ -932,6 +932,32 @@ tudoOk &= rodar('agrupado, colunas essenciais', { _escalaModoColunas: 'essencial
   ok('a ordem dos dias não muda quantos pares sobram como erro',
     valC([20, 12, 26, 19, 13, 4], []).coladas === valC([12, 13, 19, 20, 4, 26], []).coladas);
 
+  /* A ILHA: um dia trabalhado sozinho entre duas folgas.
+
+     É o que a operação pediu para evitar — o dia do meio é o que vira
+     atestado, e emenda um fim de semana inteiro. O motor já não produz
+     o desenho; aqui o que se cobra é a escala DIGITADA, que o motor não
+     tem como impedir. Outubro/2026: sáb 3,10,17,24,31 · dom 4,11,18,25. */
+  ok('folga, um dia trabalhado, folga é acusada',
+    val([3, 5, 12, 19, 26], []).ilhas.join() === '4', JSON.stringify(val([3, 5, 12, 19, 26], []).ilhas));
+  ok('e o dia espremido vem nomeado para a tela poder dizer qual é',
+    val([3, 5, 12, 19, 26], []).ilhas[0] === 4);
+  ok('ilha no fim de semana é separada das outras — é a que pesa',
+    val([3, 5, 12, 19, 26], []).ilhasFds.join() === '4'
+    && val([13, 15, 4, 20, 27], []).ilhasFds.length === 0,
+    JSON.stringify({ fds: val([3, 5, 12, 19, 26], []).ilhasFds, meio: val([13, 15, 4, 20, 27], []).ilhasFds }));
+  ok('dois dias de folga seguidos não são ilha — não há dia espremido',
+    val([3, 4, 12, 19, 26], []).ilhas.length === 0);
+  ok('folgas a dois dias de distância também não são ilha',
+    val([3, 6, 12, 19, 26], []).ilhas.length === 0);
+  ok('o mês inteiro é varrido, não só o começo',
+    val([4, 27, 29, 12, 19], []).ilhas.join() === '28', JSON.stringify(val([4, 27, 29, 12, 19], []).ilhas));
+  ok('ilha não é confundida com par colado: são contas diferentes',
+    val([3, 5, 12, 19, 26], []).coladas === 0);
+  ok('a ilha vale também com a conjugada ligada — o par é um, a ilha é outra',
+    valC([3, 4, 6, 12, 19, 26], []).ilhas.join() === '5',
+    JSON.stringify(valC([3, 4, 6, 12, 19, 26], []).ilhas));
+
   // Mês anterior
   // Regressão: a tela ficava presa em "Carregando..." porque o histórico
   // era pedido antes de _escalaMes existir e o split estourava.

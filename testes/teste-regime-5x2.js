@@ -647,7 +647,21 @@ sec('15. A folga conjugada: duas folgas juntas, uma vez no mês');
   const domingosDe = (m, e) => codigos(m, e).filter((c, d) => dow[d] === 0 && (c === 'F' || c === 'FA')).length;
   eq(todosComPar.filter((e) => domingosDe(comPar, e) !== 1).length, 0,
     'cada pessoa continua com exatamente um domingo de folga');
-  eq(comPar.errorCount, 0, 'e o validador não acusa nenhuma regra quebrada');
+  /* O validador não acusa nada que a conjugada tenha causado.
+
+     Sobra uma coisa que ela não causou e o motor não pode evitar: neste
+     molde todo mundo entra no mês com SETE dias trabalhados atrás, então
+     a folga do dia 1 é obrigatória — e janeiro/2027 começa numa sexta,
+     com o domingo no dia 3. Folga dia 1, domingo dia 3, sábado espremido
+     no meio: não há terceira opção que respeite a sequência e o domingo
+     único. O motor avisa em vez de esconder, e é informação boa — são
+     justamente essas pessoas que entram no fim de semana com um dia solto
+     para emendar. O que o teste cobra é que não apareça NENHUM outro
+     tipo de erro. */
+  const errosOutros = todosComPar.flatMap((e) => (e.issues || [])
+    .filter((i) => i.lv === 'erro' && !/sozinho entre duas folgas/.test(i.t)));
+  eq(errosOutros.length, 0, 'o validador não acusa nenhuma outra regra quebrada'
+    + (errosOutros.length ? ` — ${errosOutros[0].t}` : ''));
 
   let pior = 0;
   for (const e of todosComPar) { const b = maiorBlocoDeFolga(comPar, e, stCom); if (b > pior) pior = b; }
@@ -657,10 +671,26 @@ sec('15. A folga conjugada: duas folgas juntas, uma vez no mês');
   ok(!todosComPar.some((e) => codigos(comPar, e).includes('FA')),
     'o par são dois F: o código FA saiu da geração');
 
-  /* E com a opção desligada, ninguém ganha par de presente. */
+  /* Com a opção desligada o par não é FORÇADO — mas também não é mais
+     raro, e isso mudou de propósito.
+
+     Fechar a ilha (folga · um dia trabalhado · folga) tirou um lugar
+     para onde as folgas podiam ir, e o único outro lugar é lado a lado.
+     Medido em 15 cenários: o par espontâneo subiu de 2% para 12% das
+     pessoas. Foi escolha de operação, com o número na mesa — a ilha é
+     o dia que vira atestado, o par não tem dia espremido para ninguém
+     emendar.
+
+     O que esta seção ainda precisa provar é que a conjugada continua
+     valendo alguma coisa: com a opção ligada o par é de TODOS, não de
+     uma parte. Se os dois números encostassem, a opção teria virado
+     enfeite. */
   const comParSem = todos(semPar).filter((e) => paresDe(semPar, e).length >= 1).length;
-  ok(comParSem <= 2,
-    `com a opção desligada o par não é forçado (apareceu em ${comParSem} de 12, por acaso da distribuição)`);
+  const comParCom = todosComPar.filter((e) => paresDe(comPar, e).length >= 1).length;
+  ok(comParCom === 12 && comParSem < 12,
+    `ligada, a conjugada é de todos (${comParCom} de 12); desligada, não (${comParSem} de 12)`);
+  ok(comParCom - comParSem >= 3,
+    `e a diferença entre ligar e desligar continua visível (${comParCom} contra ${comParSem})`);
 }
 
 sec('15b. FA antigo continua valendo como folga');
