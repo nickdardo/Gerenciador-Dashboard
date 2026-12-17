@@ -708,7 +708,23 @@
     return semanas.map((s) => {
       const dias = s.fim - s.ini + 1;
       let alvo;
-      if (brandaSemHistorico(s, semHistorico)) {
+      if (s.antes && semHistorico && !s.aberta) {
+        /* Semana de ABERTURA sem saber nada do mês anterior.
+
+           Pedir as duas folgas inteiras aqui equivale a afirmar que o
+           mês anterior não deu nenhuma — e o mês anterior, fechando a
+           mesma semana, pediu as duas dele pelo mesmo raciocínio. Os
+           dois lados pagavam a semana inteira: medido no ano de 2027,
+           111 folgas por pessoa em vez das 104 que a regra semanal
+           pede, com semanas saindo com 3.
+
+           Não saber não é saber que não houve. A parte proporcional é
+           o que a ignorância permite afirmar: a semana tem 7 dias e
+           este mês tem `dias` deles. Quando a virada É conhecida — o
+           painel lê do banco — o desconto exato entra pelo ramo abaixo
+           e esta aproximação não é usada. */
+        alvo = Math.round(porSemana * dias / 7);
+      } else if (brandaSemHistorico(s, semHistorico)) {
         alvo = dias >= 4 ? Math.min(porSemana, dias) : Math.round(porSemana * dias / 7);
       } else if (s.antes) alvo = porSemana - (folgasNoPrev || 0);
       else alvo = porSemana;

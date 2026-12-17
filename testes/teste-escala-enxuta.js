@@ -2111,6 +2111,162 @@ function paginaDeTeste() {
         'e a tela conta as duas coisas: o regime e as posições vazias');
     }
 
+    sec('8z8d. A tela explica por que a meta é 9 e não 8');
+    {
+      /* "Alguns ganham 8 folgas, outros 9 a 10." O 10 era defeito e foi
+         corrigido; o 9 é calendário e vai continuar aparecendo. Sem
+         explicação ao lado do número, ele parece privilégio — e foi
+         essa a dúvida que chegou da operação. A nota só aparece quando
+         há o que explicar. */
+      const r = await page.evaluate(() => {
+        const antes = window._escalaMes;
+        const ver = (mes) => {
+          window._escalaMes = mes;
+          const [ano, mesNum] = mes.split('-').map(Number);
+          const dias = new Date(ano, mesNum, 0).getDate();
+          const meta = escalaMetaFolgasDoColab(180, dias, ano, mesNum);
+          const nota = escalaExplicacaoDaMeta(meta, dias, ano, mesNum);
+          return { mes, meta, nota: nota ? nota.titulo : null };
+        };
+        try {
+          return {
+            // fev/2027 começa numa segunda e fecha num domingo: 4 semanas cheias.
+            fev: ver('2027-02'),
+            // mar/2027 fecha numa quarta: a última semana entra partida.
+            mar: ver('2027-03'),
+            // abr/2027 abre numa quinta: parte dos dois lados.
+            abr: ver('2027-04'),
+          };
+        } finally { window._escalaMes = antes; }
+      });
+
+      ok(r.fev.meta === 8 && r.fev.nota === null,
+        `fevereiro/2027 tem 4 semanas cheias: meta 8 e nada a explicar (meta ${r.fev.meta})`);
+      ok(r.mar.meta === 9 && !!r.mar.nota,
+        `março/2027 fecha numa quarta: meta ${r.mar.meta}, com explicação`);
+      ok(!!r.mar.nota && /fecha o mês/.test(r.mar.nota),
+        'e a explicação diz qual semana foi partida: ' + String(r.mar.nota).slice(0, 120));
+      ok(!!r.mar.nota && /não é folga a mais/i.test(r.mar.nota),
+        'e diz com todas as letras que não é folga a mais');
+      ok(!!r.abr.nota && /abre o mês/.test(r.abr.nota),
+        'abril/2027 abre numa quinta e a nota fala da semana de abertura: '
+        + String(r.abr.nota).slice(0, 120));
+    }
+
+    sec('8z8c. A semana que atravessa a virada não é paga duas vezes');
+    {
+      /* A regra 5x2 é semanal, mas o mês corta semanas no meio. Até
+         aqui cada mês era gerado sem saber o que o anterior tinha
+         feito na semana partida, e os dois lados pagavam a mesma
+         semana: medido no ano de 2027, 58 das 612 semanas saíam com
+         3 folgas e a pessoa terminava com 108 a 111 em vez de 104.
+
+         Janeiro/2027 começa numa SEXTA, então a semana de abertura é
+         segunda 28/dez a domingo 3/jan — quatro dias em dezembro e
+         três em janeiro. Se dezembro já deu as duas folgas daquela
+         semana, janeiro não tem o que dar nos dias 1, 2 e 3. */
+      const cenario = async (comCauda, diasDaCauda) => page.evaluate(async ({ temCauda, dias }) => {
+        window._escalaDias = new Map();
+        const gravadas = [];
+        window.db = { from() {
+          let ehCauda = false, de = 0;
+          const api = {
+            select: () => api,
+            eq(col, v) { if (col === 'mes' && v === '2026-12') ehCauda = true; return api; },
+            gte(col, v) { if (col === 'dia') { ehCauda = true; de = Number(v); } return api; },
+            order: () => api,
+            upsert(linhas) { gravadas.push(...linhas); return Promise.resolve({ error: null }); },
+            delete: () => api,
+            range: () => {
+              if (!ehCauda || !temCauda) return Promise.resolve({ data: [], error: null });
+              /* Dezembro/2026 tem 31 dias, então a cauda é 25 a 31.
+                 As duas folgas caem em 30 e 31, dentro da semana que
+                 atravessa (28/dez a 3/jan). */
+              const linhas = [];
+              for (const m of ['160590', '160980', '160224', '160580']) {
+                for (const d of dias) linhas.push({ matricula: m, dia: d, status: 'F' });
+              }
+              return Promise.resolve({ data: linhas.filter((l) => l.dia >= de), error: null });
+            },
+            then: (f) => Promise.resolve({ data: [], error: null }).then(f),
+          };
+          return api;
+        } };
+        const msgs = []; const origMsg = window.escalaMsg;
+        window.escalaMsg = (t) => msgs.push(String(t));
+        try { await escalaGerarFolgasAuto(); } finally { window.escalaMsg = origMsg; }
+        return { gravadas, msg: msgs[msgs.length - 1] || '' };
+      }, { temCauda: comCauda, dias: diasDaCauda || [30, 31] });
+
+      const naAbertura = (r) => r.gravadas.filter((g) => !/^#V/.test(g.matricula) && Number(g.dia) <= 3).length;
+      const porPessoa = (r) => {
+        const m = new Map();
+        for (const g of r.gravadas) if (!/^#V/.test(g.matricula)) m.set(g.matricula, (m.get(g.matricula) || 0) + 1);
+        return [...m.values()];
+      };
+
+      const sem = await cenario(false);
+      const com = await cenario(true);
+
+      ok(naAbertura(sem) > 0,
+        `sem mês anterior, o motor ainda lança folga na semana de abertura (${naAbertura(sem)})`);
+      ok(naAbertura(com) === 0,
+        'lendo a virada, os dias 1 a 3 de janeiro ficam sem folga — dezembro já pagou aquela semana'
+        + ` (vieram ${naAbertura(com)})`);
+
+      const qSem = porPessoa(sem), qCom = porPessoa(com);
+      ok(Math.max(...qCom) < Math.max(...qSem),
+        `e o total do mês cai: de ${Math.max(...qSem)} para ${Math.max(...qCom)} folgas`);
+      ok(Math.min(...qCom) === 8 && Math.max(...qCom) === 8,
+        `janeiro/2027 fecha em 8 para todos quando a virada é lida (veio ${Math.min(...qCom)} a ${Math.max(...qCom)})`);
+
+      ok(/virada/.test(com.msg) && /descontada/.test(com.msg),
+        'a tela diz que a semana da virada foi descontada do mês anterior: ' + com.msg.slice(0, 160));
+      ok(/sem mês anterior/.test(sem.msg),
+        'e diz também quando não havia mês anterior para descontar: ' + sem.msg.slice(0, 160));
+
+      /* O desconto vale só para a semana que ATRAVESSA a virada.
+
+         26 e 27 de dezembro são sábado e domingo da semana de 21 a 27 —
+         semana fechada, que nada tem a ver com janeiro. Se essas folgas
+         descontassem, janeiro perderia folga por causa de uma semana que
+         já estava paga, e é por aqui que um erro de um dia na leitura da
+         cauda passaria despercebido. */
+      const foraDaSemana = await cenario(true, [26, 27]);
+      ok(naAbertura(foraDaSemana) > 0,
+        'folga de dezembro FORA da semana da virada não desconta nada de janeiro'
+        + ` (abertura ficou com ${naAbertura(foraDaSemana)})`);
+      /* E aqui o mês fecha com MAIS folgas, não com as mesmas — o que à
+         primeira vista parece errado e é a regra funcionando.
+
+         Saber que dezembro não deu folga nenhuma na semana de 28/dez a
+         3/jan é diferente de não saber nada: a semana precisa das duas
+         folgas, e se lá não saiu nenhuma, janeiro deve as duas, nos três
+         dias que ele tem dela. Sem cauda nenhuma o motor não sabe, e aí
+         pede a parte proporcional — uma só. A conta maior é a conta
+         certa; quem paga a semana é um mês ou o outro, nunca os dois. */
+      const comTudo = Math.max(...porPessoa(foraDaSemana));
+      ok(comTudo > Math.max(...qSem),
+        `sabendo que dezembro não pagou, janeiro assume a semana inteira: ${comTudo} folgas`
+        + ` contra ${Math.max(...qSem)} quando não se sabe nada do mês anterior`);
+      ok(naAbertura(foraDaSemana) === 2 * 4,
+        'são exatamente as 2 folgas da semana, para cada uma das 4 pessoas'
+        + ` (vieram ${naAbertura(foraDaSemana)})`);
+
+      /* A semana partida começa na SEGUNDA 28 e vai até domingo 3. A
+         folga de dezembro pode cair em qualquer um dos quatro dias
+         dele, inclusive logo no primeiro — e tem de descontar igual.
+         Este caso guarda a aritmética da leitura: um dia de erro ao
+         posicionar a cauda joga a folga do dia 28 para fora da janela,
+         janeiro deixa de descontar e o mês volta a inchar. */
+      const naBorda = await cenario(true, [28, 29]);
+      ok(naAbertura(naBorda) === 0,
+        'folga de dezembro no primeiro dia da semana partida desconta igual'
+        + ` (abertura ficou com ${naAbertura(naBorda)})`);
+      ok(Math.max(...porPessoa(naBorda)) === 8,
+        `e janeiro fecha em 8 também por esse caminho (veio ${Math.max(...porPessoa(naBorda))})`);
+    }
+
     sec('8z8b. Folga conjugada: uma semana do mês com as duas juntas');
     {
       /* O 5x2c passa pelo mesmo motor do 5x2 — o que muda é ONDE as

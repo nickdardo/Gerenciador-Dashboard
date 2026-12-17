@@ -319,6 +319,47 @@ async function escalaPaginar(consulta, rotulo) {
   return todas;
 }
 
+/* A CAUDA DO MÊS ANTERIOR — os últimos 7 dias antes do dia 1º.
+
+   A regra 5x2 é semanal: 2 folgas de segunda a domingo. O mês não é um
+   número redondo de semanas, então ele corta uma semana ao abrir e
+   outra ao fechar. Até aqui cada mês era gerado sem saber o que o
+   anterior tinha feito na semana partida, e os dois lados pagavam a
+   mesma semana: medido em 2027, 58 das 612 semanas do ano saíam com 3
+   folgas, e a pessoa terminava o ano com 108 a 111 em vez de 104.
+
+   Lendo a cauda, o motor desconta o que já foi dado lá e a semana
+   fecha com 2. O formato é o que o motor espera: sete códigos, o
+   último colado no dia 1º.
+
+   Sem mês anterior no banco — primeira escala da base — devolve mapa
+   vazio, e o motor volta ao comportamento de antes, que é tratar a
+   semana aberta pela proporção. Não saber é diferente de saber que não
+   houve folga, e o motor já distingue os dois casos. */
+async function escalaCaudaDoMesAnterior(base, mes, cenario) {
+  const [ano, mesNum] = String(mes).split('-').map(Number);
+  const antAno = mesNum === 1 ? ano - 1 : ano;
+  const antMes = mesNum === 1 ? 12 : mesNum - 1;
+  const mesAnterior = `${antAno}-${String(antMes).padStart(2, '0')}`;
+  const diasNoAnterior = new Date(antAno, antMes, 0).getDate();
+  const primeiro = diasNoAnterior - 6;
+
+  const linhas = await escalaPaginar(
+    (from, ate) => db.from('escala_dia').select('matricula,dia,status')
+      .eq('base', base).eq('mes', mesAnterior).eq('cenario', cenario || escalaCenario())
+      .gte('dia', primeiro).order('matricula').order('dia').range(from, ate),
+    'escala_dia (cauda do mês anterior)');
+
+  const mapa = new Map();
+  for (const r of (linhas || [])) {
+    const mat = String(r.matricula);
+    if (!mapa.has(mat)) mapa.set(mat, new Array(7).fill('T'));
+    const pos = Number(r.dia) - primeiro;
+    if (pos >= 0 && pos < 7) mapa.get(mat)[pos] = ESCALA_STATUS_PARA_MOTOR[r.status] || 'T';
+  }
+  return { mapa, mesAnterior, primeiro, diasNoAnterior };
+}
+
 async function escalaFetchDias(base, mes, cenario) {
   /* Duas correções sobre a versão anterior, que contava antes de ler:
 
@@ -2755,6 +2796,15 @@ function escalaLinhaColabHTML(c, ci, ctx) {
   const dicaFolgas   = folgasFeitas === folgasMeta ? 'Meta de folgas batida'
                      : folgasFeitas <  folgasMeta ? `Faltam ${folgasMeta - folgasFeitas} folga(s) pra bater a meta de ${folgasMeta}`
                      : `${folgasFeitas - folgasMeta} folga(s) acima da meta de ${folgasMeta}`;
+  /* POR QUE A META NÃO É SEMPRE 8.
+
+     Quatro semanas cheias dão 8 folgas, e é o que a maior parte dos
+     meses mostra. Quando o calendário parte uma semana na virada, o
+     mês fica com um pedaço dela e a meta sobe para 9 — não é folga a
+     mais, é a mesma semana contada aqui em vez de no mês vizinho. Sem
+     esta explicação o 9 parece privilégio de alguém, e foi exatamente
+     essa a dúvida que chegou da operação. */
+  const explicaMeta = escalaExplicacaoDaMeta(folgasMeta, diasNoMes, ano, mesNum);
 
   // A cor de fundo vem de uma classe (não mais inline), porque as colunas
   // congeladas precisam pintar SÓLIDO com a mesma cor — antes usavam
@@ -2851,7 +2901,7 @@ function escalaLinhaColabHTML(c, ci, ctx) {
     ? `<span style="color:${regras.maxSequencia > 6 || regras.domingos === 0 ? '#fc8181' : 'var(--amber)'};margin-left:3px">${escalaIconeSolto('alert', 10)}</span>`
     : '';
   const tituloCel = alertas.length ? `${dicaFolgas}\n\n${alertas.map(a => '⚠ ' + a).join('\n')}` : dicaFolgas;
-  html += `<td style="text-align:center;border:${BORDA};color:${corFolgas};font-weight:700;font-size:11px;font-variant-numeric:tabular-nums;white-space:nowrap" title="${escalaEscapeAttr(tituloCel)}">${folgasFeitas}/${folgasMeta}${marcaRegra}</td>`;
+  html += `<td style="text-align:center;border:${BORDA};color:${corFolgas};font-weight:700;font-size:11px;font-variant-numeric:tabular-nums;white-space:nowrap" title="${escalaEscapeAttr(tituloCel)}">${folgasFeitas}/${folgasMeta}${explicaMeta ? `<span class="escala-meta-nota" title="${escalaEscapeAttr(explicaMeta.titulo)}">${explicaMeta.marca}</span>` : ''}${marcaRegra}</td>`;
   conteudo.forEach((item, i) => {
     const dia = i+1;
     const dow = new Date(ano, mesNum-1, dia).getDay();
@@ -5848,6 +5898,37 @@ function escalaSaidaCalculada(entrada, ch) {
 // A distribuição continua respeitando o máximo de 6 dias seguidos
 // trabalhando antes de uma folga (podendo ser menos: 3x1, 4x1, 5x1 também
 // valem), isso fica a cargo de quem monta a sequência (escalaGerarFolgasAuto).
+/* A nota ao lado da meta, quando a meta não é o número redondo.
+
+   Devolve null quando não há o que explicar — mês de quatro semanas
+   cheias, ou regime que não é 5x2. Só fala quando o calendário é a
+   razão do número, e diz qual semana foi partida. */
+function escalaExplicacaoDaMeta(meta, diasNoMes, ano, mesNum) {
+  if (!ano || !mesNum) return null;
+  if (typeof escalaRegimeFolgas !== 'function' || escalaRegimeFolgas() !== '5x2') return null;
+  const cota = escalaCotaSemanal();
+  const semanas = escalaSemanasDoMes(ano, mesNum, diasNoMes);
+  const cheias = semanas.filter((s) => s.completa).length;
+  const base = cheias * cota;
+  if (meta === base) return null;
+
+  const partidas = semanas.filter((s) => !s.completa)
+    .map((s) => {
+      const dias = s.fim - s.ini + 1;
+      const quanto = Math.round(cota * dias / 7);
+      if (!quanto) return null;
+      const onde = s.ini === 1 ? 'que abre o mês' : 'que fecha o mês';
+      return `a semana ${onde} tem ${dias} dia(s) aqui e vale ${quanto} folga(s)`;
+    }).filter(Boolean);
+
+  return {
+    marca: '*',
+    titulo: `Meta de ${meta}: ${cheias} semana(s) cheia(s) valem ${base} folga(s)`
+      + (partidas.length ? `, e ${partidas.join('; ')}` : '')
+      + '. Não é folga a mais — é a semana partida pela virada do mês contada deste lado.',
+  };
+}
+
 function escalaMetaFolgasDoColab(ch, diasNoMes, ano, mesNum) {
   /* No 5x2 a meta não vem da CH: vem do calendário.
 
@@ -6368,6 +6449,33 @@ async function escalaGerarFolgasPeloMotor(grupoFiltro, colabs, rotuloFiltro) {
     ano, mes0: mesNum - 1, base, abas, instrucoes: false,
   });
   const modelo = E.buildModel(await E.loadWorkbook(XLSX.write(wb, { bookType: 'xlsx', type: 'array' })));
+
+  /* A semana partida pela virada do mês não pode ser paga duas vezes.
+
+     O motor sabe descontar o que o mês anterior já lançou, mas só se
+     alguém contar. A planilha conta por colunas com data anterior ao
+     dia 1º; aqui a fonte é o banco, então a cauda é colada direto no
+     modelo depois de montado. Sem isso, a semana que atravessa a virada
+     saía com 3 folgas e o ano com 6 a 7 a mais por pessoa. */
+  let comCauda = 0;
+  try {
+    const { mapa } = await escalaCaudaDoMesAnterior(base, mes, cen);
+    if (mapa.size) {
+      for (const sh of modelo.sheets) for (const b of sh.blocks) for (const g of b.groups) for (const e of g.emps) {
+        const alvo = porChave.get(String(e.mat));
+        // Posição vaga não tem história: ninguém folgou nela mês passado.
+        if (!alvo || alvo.tipo === 'vaga') continue;
+        const cauda = mapa.get(String(alvo.matricula));
+        if (cauda) { e.prev = cauda.slice(); comCauda++; }
+      }
+    }
+  } catch (err) {
+    /* Falhar aqui não pode impedir a geração: sem a cauda o motor volta
+       a tratar a semana aberta pela proporção, que é o comportamento
+       antigo — pior, mas não quebrado. */
+    console.warn('Não consegui ler a virada do mês anterior:', err && err.message);
+  }
+
   const st = Object.assign(E.defaultSettings(), { regime, conjugada });
   E.generate(modelo, st, { passes: 4 });
 
@@ -6439,6 +6547,12 @@ async function escalaGerarFolgasPeloMotor(grupoFiltro, colabs, rotuloFiltro) {
     + (conjugada ? ', com uma semana de folgas conjugadas para cada um' : '')
     + (rotuloFiltro ? ` em ${rotuloFiltro}` : '')
     + (paraVagas ? ` · ${paraVagas} nas posições ainda sem colaborador, para a conta do dia fechar` : '')
+    /* Dizer se a virada foi lida importa: é a diferença entre a semana
+       partida sair com 2 folgas ou com 3, e quem olha o total do mês
+       precisa saber qual das duas contas está vendo. */
+    + (comCauda
+      ? ` · a semana que atravessa a virada foi descontada do mês anterior em ${comCauda} pessoa(s)`
+      : ' · sem mês anterior no sistema, a semana da virada foi tratada pela proporção')
     + ` — mesmo motor que preenche o Excel exportado.`);
 }
 

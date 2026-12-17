@@ -577,6 +577,68 @@ sec('15d. O gerador não cria escala que quebre a nova regra');
   }
 }
 
+sec('15g. A semana da virada não é cobrada dos dois meses');
+{
+  /* O relato: "alguns ganham 8 folgas, outros 9 a 10". O 10 não vinha
+     da regra — vinha de ninguém olhar como o mês anterior terminou.
+
+     A regra 5x2 é semanal, e o mês corta semanas. A semana de abertura
+     tem parte lá e parte aqui. Pedir as duas folgas inteiras dela sem
+     saber do mês anterior equivale a AFIRMAR que lá não saiu nenhuma —
+     e o mês anterior, fechando a mesma semana, pedia as duas dele pelo
+     mesmo raciocínio. Os dois pagavam a semana toda: no ano de 2027,
+     111 folgas por pessoa em vez das 104 que a regra pede, com 58 das
+     612 semanas saindo com 3.
+
+     Abril/2027 serve de prova: começa numa QUINTA, então a semana de
+     abertura tem 4 dias aqui (1 a 4) e 3 em março. */
+  const st = Object.assign(E.defaultSettings(), { regime: '5x2' });
+  const sheet = { chTable: [{ ch: 180, maxH: 150, jorn: 6 }] };
+  const dowDe = (ano, m) => {
+    const D = new Date(Date.UTC(ano, m + 1, 0)).getUTCDate();
+    return { D, dow: Array.from({ length: D }, (_, d) => new Date(Date.UTC(ano, m, d + 1)).getUTCDay()) };
+  };
+  const pede = (ano, m, prev) => {
+    const { D, dow } = dowDe(ano, m);
+    return E.requirement({ ch: 180, prev: prev ? prev.slice() : [] }, sheet, D, st, dow).required;
+  };
+
+  // Sem saber nada do mês anterior.
+  ok(pede(2027, 3, null) === 9,
+    `abril/2027 sem histórico pede 9 (veio ${pede(2027, 3, null)})`);
+  ok(pede(2027, 6, null) === 9,
+    `julho/2027, que também abre com 4 dias, pede 9 (veio ${pede(2027, 6, null)})`);
+
+  // Sabendo que o mês anterior pagou aquela semana, pede menos.
+  const pagou = ['T', 'T', 'T', 'T', 'T', 'F', 'F'];
+  ok(pede(2027, 3, pagou) < pede(2027, 3, null),
+    `sabendo que março pagou a semana, abril pede menos: ${pede(2027, 3, pagou)} contra ${pede(2027, 3, null)}`);
+
+  /* E sabendo que o mês anterior NÃO pagou, pede mais — que é a mesma
+     regra pelo outro lado, não uma inconsistência. Quem paga a semana
+     é um mês ou o outro; o que não pode é serem os dois. */
+  const naoPagou = ['T', 'T', 'T', 'T', 'T', 'T', 'T'];
+  ok(pede(2027, 3, naoPagou) > pede(2027, 3, null),
+    `e sabendo que março não pagou, abril assume a semana: ${pede(2027, 3, naoPagou)}`);
+
+  /* O ano inteiro, sem histórico: nenhum mês pode pedir 10. */
+  const ano = [];
+  for (let m = 0; m < 12; m++) ano.push(pede(2027, m, null));
+  ok(Math.max(...ano) <= 9,
+    `nenhum mês de 2027 pede mais de 9 folgas sem histórico (maior: ${Math.max(...ano)} · ${ano.join(',')})`);
+  ok(Math.min(...ano) >= 8,
+    `e nenhum pede menos de 8 (menor: ${Math.min(...ano)})`);
+
+  /* A semana de FECHAMENTO continua pedindo as duas: ela começa neste
+     mês, então é ele que paga — e o mês seguinte, lendo a virada,
+     desconta. Trocar isso só mudaria de lado quem paga. */
+  const { D, dow } = dowDe(2027, 2);   // março/2027 fecha numa quarta
+  const r = E.requirement({ ch: 180, prev: [] }, sheet, D, st, dow);
+  const ultima = r.semanas[r.semanas.length - 1];
+  ok(ultima.fim - ultima.ini + 1 === 3 && r.alvos[r.alvos.length - 1] >= 1,
+    `a semana de fechamento de março (3 dias) continua pedindo folga (${r.alvos[r.alvos.length - 1]})`);
+}
+
 sec('15f. A ilha: um dia trabalhado sozinho entre duas folgas');
 {
   /* O relato trouxe um print: sábado de folga, domingo trabalhado,

@@ -3111,6 +3111,14 @@ html, body:has(#app-shell) { overflow-x: auto; overflow-y: hidden; }
 .fg-scope .grid .nm{position:sticky;left:76px;z-index:1;background:var(--surface);text-align:left;padding:0 10px 0 8px;min-width:230px;max-width:270px;border-right:1px solid var(--line)}
 .fg-scope .grid thead .mat,
 .fg-scope .grid thead .nm{z-index:3}
+/* A nota ao lado da meta de folgas.
+
+   Um asterisco discreto: quem não tem dúvida nem repara, e quem estranhou
+   o 9 passa o mouse e lê por que ele é 9. Não pode competir com o número,
+   que é o que a tela está dizendo. */
+.escala-meta-nota{margin-left:2px;font-weight:600;opacity:.55;cursor:help}
+.escala-meta-nota:hover{opacity:1}
+
 /* O nome era um botão com estrela: clicar marcava a pessoa como dourada,
    quem tinha direito à folga agrupada. A folga conjugada é de todos, todo
    mês — não há mais o que marcar, e um botão que não faz nada é pior do
