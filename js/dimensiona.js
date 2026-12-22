@@ -26,6 +26,27 @@
   'use strict';
 
   const CARGAS = [2, 3, 4, 6];         // as cargas que a operação usa
+
+  /* Nem todo cargo aceita turno curto.
+
+     AUX. LIDER e OPERADOR DE EQUIPAMENTOS nunca entram de 2H nem de 3H:
+     são funções de condução e de equipamento, em que o tempo de abertura
+     do turno come boa parte de um turno curto. A regra é da operação, não
+     do otimizador — ele só precisa saber que, para esses dois, a menor
+     carga disponível é 4H.
+
+     Quem não está na tabela usa as quatro cargas. */
+  const CARGA_MINIMA = [
+    { oficial: 'AUX.LIDER',       minimo: 4 },
+    { oficial: 'OP.EQUIPAMENTOS', minimo: 4 },
+  ];
+
+  function cargasDe(nomeOficial) {
+    if (!nomeOficial) return CARGAS;
+    const cargo = partirNome(nomeOficial).cargo;
+    const regra = CARGA_MINIMA.find((x) => so(x.oficial) === cargo);
+    return regra ? CARGAS.filter((c) => c >= regra.minimo) : CARGAS;
+  }
   const MAIOR = 6;                     // a maior delas, em horas
   const HORAS = 24;
 
@@ -212,14 +233,34 @@
      Conferido contra um solver de programação inteira (HiGHS) no
      dimensionamento real de AJU: mesmo resultado, 406 horas-homem, mesmo
      plano turno a turno. */
-  function planoDaOnda(necessidadeDas6) {
+  function planoDaOnda(necessidadeDas6, cargas) {
     const d = necessidadeDas6;
-    const c = new Array(MAIOR).fill(0);
-    c[5] = c[4] = Math.max(d[4], d[5]);
-    c[3] = Math.max(d[3], c[4]);
-    c[2] = Math.max(d[2], c[3]);
-    c[1] = c[0] = Math.max(d[0], d[1], c[2]);
-    return { 6: c[4], 4: c[3] - c[4], 3: c[2] - c[3], 2: c[0] - c[2] };
+    const usadas = (cargas && cargas.length ? cargas : CARGAS).slice().sort((a, b) => a - b);
+
+    /* A escada, montada de trás para frente.
+
+       Uma hora que só o turno mais longo alcança tem de ser coberta por
+       ele: ninguém mais chega lá. Então, da maior carga para a menor, a
+       cobertura acumulada em cada degrau é o maior entre o que aquela
+       faixa de horas pede e o que os turnos mais longos já cobrem — e a
+       quantidade de cada carga é a diferença entre dois degraus.
+
+       Escrito assim, serve para qualquer conjunto de cargas: com as
+       quatro dá a mesma conta de antes, e com só 4H e 6H dá o mínimo
+       daquele par. É o ótimo exato, não uma heurística: cada degrau é
+       obrigatório e nenhum é maior do que precisa. */
+    const plano = {};
+    let coberturaAcima = 0;
+    for (let j = usadas.length - 1; j >= 0; j--) {
+      const ate = usadas[j];
+      const de = j > 0 ? usadas[j - 1] : 0;
+      let pico = 0;
+      for (let h = de; h < ate; h++) pico = Math.max(pico, d[h] || 0);
+      const degrau = Math.max(pico, coberturaAcima);
+      plano[ate] = degrau - coberturaAcima;
+      coberturaAcima = degrau;
+    }
+    return plano;
   }
 
   /* Ondas em ordem de relógio, cada uma cobrindo só o que as anteriores
@@ -228,7 +269,8 @@
      isso é o ótimo exato. Quando se encavalam, continua válido (nunca
      deixa furo) e fica no máximo alguns por cento acima do mínimo; o
      resultado avisa quando é esse o caso. */
-  function otimizar(necessidade, ondas) {
+  function otimizar(necessidade, ondas, nomeOficial) {
+    const cargas = cargasDe(nomeOficial);
     const emOrdem = (ondas || []).slice().sort((a, b) => a - b);
     /* Quem resolve é a varredura TRUNCADA; a larga fica de piso.
 
@@ -253,14 +295,15 @@
        necessidade longa, e ondas espaçadas. Empata em todos. Se um dia
        alguém precisar enxugar isto, é candidato — só não quis tirar uma
        rede de segurança barata com base em não ter achado o caso. */
-    const a = varrer(necessidade, emOrdem, false);
-    const b = varrer(necessidade, emOrdem, true);
+    const a = varrer(necessidade, emOrdem, false, cargas);
+    const b = varrer(necessidade, emOrdem, true, cargas);
     const escolhida = (b.furos.length === 0 && (a.furos.length > 0 || b.horas < a.horas)) ? b : a;
     escolhida.exato = !temEncavalamento(emOrdem);
     return escolhida;
   }
 
-  function varrer(necessidade, emOrdem, truncar) {
+  function varrer(necessidade, emOrdem, truncar, cargas) {
+    const usadas = (cargas && cargas.length ? cargas : CARGAS);
     const falta = necessidade.slice();
     const cobertura = new Array(HORAS).fill(0);
     const turnos = [];
@@ -285,8 +328,8 @@
       for (let k = 0; k < MAIOR; k++) {
         d6.push(k < janela ? Math.max(0, falta[(inicio + k) % HORAS]) : 0);
       }
-      const plano = planoDaOnda(d6);
-      for (const carga of CARGAS) {
+      const plano = planoDaOnda(d6, usadas);
+      for (const carga of usadas) {
         const qtd = plano[carga];
         if (!qtd || qtd <= 0) continue;
         turnos.push({ inicio, carga, qtd });
@@ -393,7 +436,7 @@
   function somar(porFuncao, ondas) {
     let horas = 0, pessoas = 0, furos = 0;
     for (const f of porFuncao) {
-      const r = otimizar(f.horas, ondas);
+      const r = otimizar(f.horas, ondas, f.nome);
       horas += r.horas; pessoas += r.pessoas; furos += r.furos.length;
     }
     return { horas, pessoas, furos };
@@ -450,7 +493,7 @@
     const conta = (ondas) => {
       let horas = 0, pessoas = 0, furos = 0;
       for (const f of comDemanda) {
-        const r = otimizar(f.horas, ondas);
+        const r = otimizar(f.horas, ondas, f.nome);
         horas += r.horas; pessoas += r.pessoas; furos += r.furos.length;
       }
       return { horas, pessoas, furos };
@@ -510,7 +553,7 @@
     const usadas = new Set();
     for (const f of comNecessidade) {
       const fora = horasForaDeAlcance(f.horas, ondas);
-      const r = otimizar(f.horas, ondas);
+      const r = otimizar(f.horas, ondas, f.nome);
       const atual = coberturaAtual(barras, f.nome, casar);
       for (const b of atual.barras) usadas.add(b);
       linhasProposta.push({
@@ -596,7 +639,7 @@
   }
 
   const api = {
-    CARGAS, HORAS, SINONIMOS, ESPECIALIDADES,
+    CARGAS, CARGA_MINIMA, cargasDe, HORAS, SINONIMOS, ESPECIALIDADES,
     casarPadrao, partirNome, nomeDaBarra, varrer, ondasBrutas, ondasSugeridas,
     lerNecessidade, acharAncora, inteiro,
     planoDaOnda, otimizar, temEncavalamento, horasForaDeAlcance,

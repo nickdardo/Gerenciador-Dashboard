@@ -289,8 +289,16 @@ sec('10. A proposta contra a distribuição que está no arquivo');
   const p = D.propor(linhas, barras, {});
   ok(!p.erro, 'a proposta é montada sem erro' + (p.erro ? ` · ${p.erro}` : ''));
   eq(JSON.stringify(p.ondas), JSON.stringify([9, 16, 23]), 'nas ondas do próprio arquivo');
-  eq(p.total.horas, 406, 'a proposta fecha em 406 horas-homem');
-  eq(p.total.pessoas, 98, 'com 98 pessoas');
+  /* 420, e não as 406 de antes, porque AUX. LIDER e OPERADOR passaram a
+     ter 4H como carga mínima: onde o otimizador abria um turno de 2H ou
+     3H para esses dois, agora abre um de 4H. O preço da regra no AJU é
+     de 14 horas-homem por dia, e NENHUMA pessoa a mais — as 98 continuam
+     as mesmas, só com jornada maior. Essa separação entre as duas contas
+     é o motivo de o teste cobrar as duas: uma regra que economizasse
+     horas às custas de gente passaria despercebida se só uma fosse
+     olhada. */
+  eq(p.total.horas, 420, 'a proposta fecha em 420 horas-homem com a carga mínima de 4H');
+  eq(p.total.pessoas, 98, 'com as mesmas 98 pessoas');
   eq(p.totalAtual.horas, 464, 'contra 464 horas da distribuição que está no arquivo');
   eq(p.totalAtual.pessoas, 98, 'que usa as mesmas 98 pessoas');
   ok(p.exato, 'e o resultado se declara exato, porque as ondas não se encavalam');
@@ -583,8 +591,17 @@ sec('11. O que uma onda a mais compraria');
   const extra = D.ondaExtra(porFuncao, ONDAS_BASE);
   ok(!!extra, 'o módulo diz qual seria a quarta onda');
   ok(extra.economiaHoras > 0, `ela economiza horas (${extra.economiaHoras}h/dia)`);
-  ok(extra.custoPessoas > 0,
-    `e custa gente (${extra.custoPessoas} pessoas), que é o lado que a conta de horas esconde`);
+  /* Antes da carga mínima de 4H a quarta onda custava gente, e o teste
+     cobrava isso. Com a regra, ela deixou de custar: os turnos curtos
+     que ela trocava já não existem para AUX. LIDER e OPERADOR. Então o
+     que se cobra aqui é o que continua verdadeiro — que o módulo relata
+     os DOIS lados e que o custo em gente nunca é inventado para baixo. */
+  ok(extra.custoPessoas >= 0,
+    `e diz quanto custa em gente (${extra.custoPessoas} pessoas)`);
+  ok(extra.custoEhTeto === true,
+    'avisando que esse custo é um teto, porque a onda nova se encavala com as outras');
+  ok(extra.pessoas >= 0 && extra.horas > 0,
+    `relatando o plano inteiro da alternativa (${extra.horas.toFixed(1)}h / ${extra.pessoas.toFixed(1)}p)`);
   ok(extra.hora >= 0 && extra.hora < 24, `num horário do dia (${extra.hora}h)`);
 
   /* O custo em gente de uma onda nova costuma sair conservador, porque
@@ -786,6 +803,192 @@ sec('13. Escrever as barras dentro da planilha');
   const lidoTexto = D.lerNecessidade(linhasTexto, {});
   eq(lidoTexto.funcoes[0].horas[9], 5, '"4.8" como texto é lido como 5');
   ok(!lidoTexto.funcoes[0].vazia, 'e a função não é dada como vazia');
+}
+
+// ════════════════════════════════════════════════════════════════
+sec('14. As regras da operação no desenho da planilha');
+{
+  const X = require(path.join(__dirname, '..', 'js', 'dimensiona-xlsx.js'));
+
+  /* ---- Carga mínima por cargo -------------------------------- */
+
+  /* AUX. LIDER e OPERADOR não entram de 2H nem de 3H. É regra da
+     operação: o tempo de abertura do turno come boa parte de um turno
+     curto nessas duas funções. */
+  for (const nome of ['AUX.LIDER', 'OP.EQUIPAMENTOS']) {
+    eq(JSON.stringify(D.cargasDe(nome)), '[4,6]', `${nome} só aceita 4H e 6H`);
+  }
+  for (const nome of ['ASG LIMPEZA', 'AUX.RAMPA', 'AUX.RAMPA TRI-DES']) {
+    eq(JSON.stringify(D.cargasDe(nome)), '[2,3,4,6]', `${nome} continua com as quatro cargas`);
+  }
+
+  /* A escada genérica tem de dar o mesmo resultado de antes quando
+     recebe as quatro cargas — senão a regra nova teria mexido em quem
+     não devia. */
+  const d = [5, 5, 4, 4, 3, 3];
+  eq(JSON.stringify(D.planoDaOnda(d, [2, 3, 4, 6])), JSON.stringify({ 2: 1, 3: 0, 4: 1, 6: 3 }),
+    'com as quatro cargas a escada é a de sempre');
+  const so46 = D.planoDaOnda(d, [4, 6]);
+  eq(so46[6], 3, 'com 4H e 6H o turno longo cobre as horas que só ele alcança');
+  eq(so46[4], 2, 'e o de 4H cobre o resto do pico');
+  ok(so46[2] === undefined && so46[3] === undefined, 'sem abrir turno curto nenhum');
+  eq(4 * so46[4] + 6 * so46[6], 26, 'custando 26 horas-homem, o mínimo desse par');
+  ok(2 * 1 + 3 * 0 + 4 * 1 + 6 * 3 === 24,
+    'contra 24 com as quatro cargas: a regra custa horas, e o teste registra quanto');
+
+  /* Pela ponta: um turno que só aceita 4H e 6H nunca pode devolver um
+     plano com 2H ou 3H, por mais recortada que seja a necessidade. */
+  let vazou = 0;
+  for (let semente = 0; semente < 60; semente++) {
+    const nec = new Array(24).fill(0);
+    for (let h = 0; h < 24; h++) nec[h] = (semente * 7 + h * 13) % 9;
+    const r = D.otimizar(nec, [0, 8, 16], 'AUX.LIDER');
+    if (r.turnos.some((t) => t.carga < 4)) vazou++;
+  }
+  eq(vazou, 0, 'em 60 necessidades diferentes, AUX. LIDER nunca recebe turno abaixo de 4H');
+
+  /* ---- A virada da meia-noite -------------------------------- */
+
+  /* Um turno das 23h de 6H sai às 05h. Antes isto era escrito para a
+     direita da coluna de 23:50, fora da grade de 24 horas: a base ficava
+     com necessidade de madrugada e nenhuma barra, que foi o que o
+     usuário viu no BVB. */
+  const plano23 = { linhas: [{ funcao: 'AUX.RAMPA',
+    proposta: { turnos: [{ inicio: 23, carga: 6, qtd: 4 }] } }] };
+  const moldeFalso = { ASA: { sQtd: '326', sRotulo: '325', sCorpo: '324' },
+    'ASA|desc': { sQtd: '326', sRotulo: '327', sCorpo: '326' } };
+  const bar23 = X.barrasDoPlano(plano23, moldeFalso, () => ({ funcao: 'ASA', comDescricao: false }))[0];
+  eq(bar23.partes.length, 2, 'a barra que vira a meia-noite sai em dois pedaços');
+  eq(bar23.partes[0].fim, X.COLUNA_ULTIMA, 'o primeiro termina em 23:50, o fim do dia');
+  eq(bar23.partes[1].ini, X.COLUNA_ZERO, 'e o segundo recomeça em 00:00');
+  eq(bar23.partes[1].fim - bar23.partes[1].ini + 1, 5 * X.POR_HORA,
+    'levando as cinco horas que sobraram da virada');
+  eq(bar23.partes.reduce((n, p) => n + (p.fim - p.ini + 1), 0), 6 * X.POR_HORA,
+    'e os dois pedaços somam exatamente as seis horas do turno');
+  ok(bar23.partes.every((p) => p.fim <= X.COLUNA_ULTIMA),
+    'nenhum pedaço passa da última coluna da grade de 24 horas');
+
+  const semVirada = X.barrasDoPlano(
+    { linhas: [{ funcao: 'AUX.RAMPA', proposta: { turnos: [{ inicio: 9, carga: 6, qtd: 4 }] } }] },
+    moldeFalso, () => ({ funcao: 'ASA', comDescricao: false }))[0];
+  eq(semVirada.partes.length, 1, 'um turno que cabe no dia continua inteiro, num pedaço só');
+
+  /* No arquivo: só o primeiro pedaço leva quantidade e rótulo. Repetir
+     o número na madrugada faria quem somasse a olho contar a mesma
+     gente duas vezes. */
+  const linhaVazia = '<worksheet><sheetData><row r="103" spans="1:302"/></sheetData></worksheet>';
+  const xml23 = X.escreverAba(linhaVazia, X.empacotar([bar23]).barras);
+  eq((xml23.match(/ASA,6H/g) || []).length, 1, 'o rótulo aparece uma vez só, no pedaço da entrada');
+  eq((xml23.match(/<v>4<\/v>/g) || []).length, 1, 'e a quantidade também, sem repetir na madrugada');
+  const colsEscritas = [...xml23.matchAll(/<c r="([A-Z]+)103"/g)].map((m) => X.numero(m[1]));
+  ok(colsEscritas.includes(X.COLUNA_ZERO), 'a cor chega à coluna de 00:00');
+  ok(colsEscritas.every((c) => c <= X.COLUNA_ULTIMA), 'e nada é escrito além de 23:50');
+
+  /* ---- A ordem das funções e a linha em branco ---------------- */
+
+  const mol = (f) => ({ sQtd: '1', sRotulo: '2', sCorpo: '3' });
+  const barra = (funcao, grupo, ini, carga) => ({
+    ini, fim: ini + carga * X.POR_HORA - 1, partes: [{ ini, fim: ini + carga * X.POR_HORA - 1 }],
+    largura: carga * X.POR_HORA, grupo: grupo || funcao, qtd: 1, carga,
+    rotulo: funcao + ',' + carga + 'H', descricao: null, mol: mol(funcao),
+  });
+
+  /* De propósito fora de ordem na entrada: é o empacotador que tem de
+     pôr cada função no seu lugar. */
+  const emb = X.empacotar([
+    barra('OPERADOR', null, 59, 6),
+    barra('ASA', null, 59, 6),
+    barra('ASG LIMPEZA', null, 59, 6),
+    barra('AUX. LIDER', null, 59, 6),
+    barra('ASA', 'ASA|desc', 59, 6),
+  ]);
+  const linhaDe = (rot) => emb.barras.find((b) => b.rotulo.startsWith(rot)).linha;
+  ok(linhaDe('ASG LIMPEZA') < linhaDe('AUX. LIDER'), 'ASG LIMPEZA vem acima de AUX. LIDER');
+  ok(linhaDe('AUX. LIDER') < emb.barras.filter((b) => b.grupo === 'ASA')[0].linha,
+    'AUX. LIDER acima de ASA');
+  ok(emb.barras.find((b) => b.grupo === 'ASA').linha
+     < emb.barras.find((b) => b.grupo === 'ASA|desc').linha,
+    'ASA comum acima de ASA com triagem');
+  ok(emb.barras.find((b) => b.grupo === 'ASA|desc').linha < linhaDe('OPERADOR'),
+    'e OPERADOR por último, como no AJU');
+
+  /* A linha em branco entre blocos é o que deixa ver onde uma função
+     acaba e a outra começa. Sem ela, cinco funções da mesma onda saem
+     coladas e não se distingue a troca de horário. */
+  const linhas5 = emb.barras.map((b) => b.linha).sort((a, b) => a - b);
+  for (let i = 1; i < linhas5.length; i++) {
+    ok(linhas5[i] - linhas5[i - 1] === 2 * X.PASSO_LINHA,
+      `entre ${linhas5[i - 1]} e ${linhas5[i]} fica uma linha em branco de separação`);
+  }
+
+  /* Dentro de um mesmo bloco, não: duas barras da MESMA função são
+     vizinhas diretas, como no AJU. */
+  const doisDoMesmo = X.empacotar([barra('ASA', null, 59, 6), barra('ASA', null, 65, 6)]);
+  const ls = doisDoMesmo.barras.map((b) => b.linha).sort((a, b) => a - b);
+  eq(ls[1] - ls[0], X.PASSO_LINHA, 'duas barras da mesma função ficam em linhas vizinhas');
+
+  /* ---- As três formas de a linha estar no arquivo ------------ */
+
+  /* Descoberto escrevendo o teste da virada: a linha de destino pode
+     vir auto-fechada, <row r="103"/>, que é como o Excel grava uma
+     linha existente e vazia. A primeira versão só reconhecia a forma
+     com células dentro e devolvia o XML intacto — a barra sumia sem
+     erro nenhum, e o arquivo abria parecendo pronto com um buraco de
+     gente numa faixa de horário. */
+  const umaBarra = X.empacotar([barra('ASA', null, 59, 6)]).barras;
+  const comCelulas = X.escreverAba(
+    '<worksheet><sheetData><row r="103" spans="1:302"><c r="A103"/></row></sheetData></worksheet>', umaBarra);
+  const vazia = X.escreverAba(
+    '<worksheet><sheetData><row r="103" spans="1:302"/></sheetData></worksheet>', umaBarra);
+  const ausente = X.escreverAba(
+    '<worksheet><sheetData><row r="99"/><row r="200"/></sheetData></worksheet>', umaBarra);
+  for (const [nome, saida] of [['com células', comCelulas], ['auto-fechada', vazia], ['ausente', ausente]]) {
+    ok(/ASA,6H/.test(saida), `linha ${nome}: a barra é escrita`);
+    ok(/s="3"/.test(saida), `linha ${nome}: com a cor do molde`);
+  }
+  const RE_LINHAS = /<row r="(\d+)"/g;
+  const ordemLinhas = [...ausente.matchAll(/<row r="(\d+)"/g)].map((m) => Number(m[1]));
+  ok(ordemLinhas.every((n, i) => i === 0 || n > ordemLinhas[i - 1]),
+    'a linha criada entra na ordem certa · ' + ordemLinhas.join(','));
+
+  /* Nenhuma das três formas pode acabar com a mesma linha duas vezes.
+
+     Esta invariante entrou depois de um teste de quebra: desligando o
+     reconhecimento da linha auto-fechada, o código caía no caminho de
+     "linha ausente" e CRIAVA uma segunda <row r="103">, ao lado da que
+     já estava lá. A barra continuava sendo escrita, então todos os
+     testes passavam — e o arquivo abriria no Excel como corrompido. */
+  /* E toda célula tem de estar DENTRO de uma linha.
+
+     Esta é a invariante que faltava. Desligando o reconhecimento da
+     linha auto-fechada, as células saíam penduradas direto no
+     <sheetData>, sem <row> em volta — o arquivo abria no Excel como
+     corrompido e nenhum teste reclamava, porque o rótulo, a cor e a
+     ordem das colunas continuavam todos certos. */
+  const celulasSoltas = (saida) => {
+    let dentro = 0, soltas = 0;
+    const re = /<row\b[^>]*?(\/)?>|<\/row>|<c\b/g;
+    let t;
+    while ((t = re.exec(saida))) {
+      if (t[0] === '</row>') dentro--;
+      else if (t[0] === '<c') { if (dentro <= 0) soltas++; }
+      else if (!t[1]) dentro++;
+    }
+    return soltas;
+  };
+  for (const [nome, saida] of [['com células', comCelulas], ['auto-fechada', vazia], ['ausente', ausente]]) {
+    const nums = [...saida.matchAll(RE_LINHAS)].map((m) => m[1]);
+    eq(nums.length, new Set(nums).size,
+      `linha ${nome}: nenhum número de linha repetido · ` + nums.join(','));
+    eq(celulasSoltas(saida), 0, `linha ${nome}: nenhuma célula fora de um <row>`);
+  }
+
+  /* Barras que não se cruzam continuam dividindo a linha, mesmo em
+     ondas diferentes — é assim que o AJU põe 09h, 16h e 23h na mesma. */
+  const tresOndas = X.empacotar([
+    barra('ASA', null, 5 + 9 * 6, 6), barra('ASA', null, 5 + 16 * 6, 4), barra('ASA', null, 5 + 23 * 6, 1),
+  ]);
+  eq(tresOndas.usadas, 1, 'três ondas da mesma função que não se cruzam cabem numa linha só');
 }
 
 // ════════════════════════════════════════════════════════════════

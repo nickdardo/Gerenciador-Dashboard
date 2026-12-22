@@ -33,6 +33,20 @@
   const LINHA_PRIMEIRA = 103;     // onde a primeira barra do AJU mora
   const PASSO_LINHA = 2;          // as barras ocupam linhas alternadas
   const LINHA_ULTIMA = 175;       // abaixo disto há um SUM(A102:A176)
+  const COLUNA_ULTIMA = COLUNA_ZERO + 24 * POR_HORA - 1;   // 23:50, o fim do dia
+
+  /* A ordem em que as funções se empilham, de cima para baixo.
+
+     Não é gosto: é como a aba feita à mão se lê. Em toda onda do AJU a
+     sequência é a mesma — limpeza, liderança, rampa, rampa de triagem e
+     equipamentos — e é isso que deixa a planilha conferível de bater o
+     olho. Fora dessa ordem, duas funções da mesma onda caem em linhas
+     distantes e quem confere perde o fio. */
+  const ORDEM_FUNCOES = ['ASG LIMPEZA', 'AUX. LIDER', 'ASA', 'ASA|desc', 'OPERADOR'];
+  function ordemDoGrupo(chave) {
+    const i = ORDEM_FUNCOES.indexOf(chave);
+    return i < 0 ? ORDEM_FUNCOES.length : i;
+  }
 
   const letra = (n) => (n >= 26 ? letra(Math.floor(n / 26) - 1) : '') + String.fromCharCode(65 + (n % 26));
   const numero = (s) => s.split('').reduce((a, c) => a * 26 + (c.charCodeAt(0) - 64), 0) - 1;
@@ -144,32 +158,69 @@
      AS LINHAS
      --------------------------------------------------------------- */
 
-  /* Uma barra por linha, e barras que não se cruzam dividem a mesma.
+  /* O desenho das linhas: uma função por bloco, na ordem do AJU.
 
-     É assim que a aba feita à mão se organiza: dezoito barras em sete
-     linhas, porque as da manhã, da tarde e da noite não ocupam as
-     mesmas colunas. Pôr cada barra numa linha própria encheria meia
-     planilha; pôr todas de um cargo na mesma faz uma escrever por cima
-     da outra. */
+     A primeira versão empacotava por horário — primeira barra que
+     coubesse, primeira linha livre. Dava o menor número de linhas e uma
+     planilha ilegível: a mesma onda saía com o OPERADOR em cima e o
+     AUX. LIDER seis linhas abaixo, com barras de outras ondas no meio.
+
+     Agora cada função ganha o seu bloco, na ordem de sempre, e só abre
+     linha nova quando duas barras dela se cruzam no tempo. Entre um
+     bloco e o outro fica uma linha em branco, que é o que permite ver
+     onde uma função termina e a próxima começa.
+
+     Barras que não se cruzam continuam dividindo a linha: é assim no
+     AJU, onde a mesma linha leva a barra das 09h, a das 16h e a das
+     23h — elas não ocupam as mesmas colunas. */
   function empacotar(barras) {
-    const linhas = [];
-    const out = [];
-    for (const b of barras.slice().sort((x, y) => x.ini - y.ini || x.fim - y.fim)) {
-      let achou = -1;
-      for (let i = 0; i < linhas.length; i++) {
-        if (linhas[i].every(([a, z]) => b.fim < a || b.ini > z)) { achou = i; break; }
-      }
-      if (achou < 0) {
-        if (LINHA_PRIMEIRA + linhas.length * PASSO_LINHA > LINHA_ULTIMA) {
-          out.push(Object.assign({ linha: null }, b));
-          continue;
-        }
-        linhas.push([]); achou = linhas.length - 1;
-      }
-      linhas[achou].push([b.ini, b.fim]);
-      out.push(Object.assign({ linha: LINHA_PRIMEIRA + achou * PASSO_LINHA }, b));
+    const grupos = new Map();
+    for (const b of barras) {
+      const chave = b.grupo || String(b.rotulo || '').split(',')[0] || 'z';
+      if (!grupos.has(chave)) grupos.set(chave, []);
+      grupos.get(chave).push(b);
     }
-    return { barras: out, usadas: linhas.length };
+    const chaves = [...grupos.keys()].sort((x, y) =>
+      ordemDoGrupo(x) - ordemDoGrupo(y) || (x < y ? -1 : x > y ? 1 : 0));
+
+    const partesDe = (b) => (b.partes && b.partes.length)
+      ? b.partes : [{ ini: b.ini, fim: b.fim }];
+
+    const out = [];
+    let proxima = 0;          // índice da próxima linha livre, contando blocos
+    let usadas = 0;
+    for (const chave of chaves) {
+      /* Dentro do bloco, da carga maior para a menor: a barra longa
+         entra primeiro e as curtas se acomodam nas sobras, que é o que
+         mantém o bloco baixo sem espalhar a função. */
+      const doGrupo = grupos.get(chave).slice()
+        .sort((x, y) => (y.carga || 0) - (x.carga || 0) || x.ini - y.ini);
+      const linhasDoGrupo = [];
+      for (const b of doGrupo) {
+        const minhas = partesDe(b);
+        let achou = -1;
+        for (let i = 0; i < linhasDoGrupo.length; i++) {
+          const livre = linhasDoGrupo[i].every(([a, z]) =>
+            minhas.every((p) => p.fim < a || p.ini > z));
+          if (livre) { achou = i; break; }
+        }
+        if (achou < 0) {
+          const idx = proxima + linhasDoGrupo.length;
+          if (LINHA_PRIMEIRA + idx * PASSO_LINHA > LINHA_ULTIMA) {
+            out.push(Object.assign({ linha: null }, b));
+            continue;
+          }
+          linhasDoGrupo.push([]); achou = linhasDoGrupo.length - 1;
+        }
+        for (const p of minhas) linhasDoGrupo[achou].push([p.ini, p.fim]);
+        out.push(Object.assign({ linha: LINHA_PRIMEIRA + (proxima + achou) * PASSO_LINHA }, b));
+      }
+      if (linhasDoGrupo.length) {
+        usadas += linhasDoGrupo.length;
+        proxima += linhasDoGrupo.length + 1;   // a linha em branco entre funções
+      }
+    }
+    return { barras: out, usadas, blocos: chaves.length };
   }
 
   /* ---------------------------------------------------------------
@@ -203,9 +254,44 @@
      inserindo as novas na ordem certa de coluna — fora de ordem, o
      Excel acusa arquivo corrompido. */
   function aplicarNaLinha(xml, linha, novas) {
-    const re = new RegExp('(<row r="' + linha + '"[^>]*>)([\\s\\S]*?)(</row>)');
-    const m = re.exec(xml);
-    if (!m) return xml;
+    /* Três formas de a linha estar no arquivo, e as três precisam
+       funcionar — a barra sumir em silêncio é o pior desfecho possível:
+       o arquivo abre, parece pronto, e falta gente numa faixa de horário.
+
+       1. com células dentro, que é o caso comum;
+       2. vazia e auto-fechada, <row r="104"/>, como o Excel grava uma
+          linha que existe mas nunca recebeu nada;
+       3. ausente, quando a planilha nunca passou por ali. */
+    const comConteudo = new RegExp('(<row r="' + linha + '"[^>]*?>)([\\s\\S]*?)(</row>)');
+    const autoFechada = new RegExp('<row r="' + linha + '"([^>]*?)/>');
+    /* A auto-fechada é testada PRIMEIRO, de propósito.
+
+       O regex da linha com conteúdo é <row r="103"[^>]*?> — e numa
+       linha auto-fechada o [^>]*? engole também a barra do /&gt;, de modo
+       que ele casa a abertura e sai procurando o </row> adiante, numa
+       linha que não é a dele. O resultado era célula escrita fora de
+       qualquer <row>, que o Excel recusa. Resolvendo a auto-fechada
+       antes, a ambiguidade não chega a existir. */
+    const vazia = autoFechada.exec(xml);
+    if (vazia) {
+      const aberta = '<row r="' + linha + '"' + vazia[1] + '>';
+      xml = xml.slice(0, vazia.index) + aberta + '</row>'
+          + xml.slice(vazia.index + vazia[0].length);
+    }
+    let m = comConteudo.exec(xml);
+
+    if (!m) {
+      /* Não existe: entra antes da primeira linha de número maior, para
+         não quebrar a ordem — fora de ordem o Excel acusa corrompido,
+         do mesmo jeito que com as colunas. */
+      const todas = [...xml.matchAll(/<row r="(\d+)"/g)];
+      const depois = todas.find((r) => Number(r[1]) > linha);
+      const onde = depois ? depois.index : xml.indexOf('</sheetData>');
+      if (onde < 0) return xml;
+      xml = xml.slice(0, onde) + '<row r="' + linha + '"></row>' + xml.slice(onde);
+      m = comConteudo.exec(xml);
+      if (!m) return xml;
+    }
 
     const existentes = new Map();
     const reC = new RegExp('<c r="([A-Z]+)' + linha + '"(?:[^>]*?)(?:/>|>[\\s\\S]*?</c>)', 'g');
@@ -228,9 +314,34 @@
       if (!mol) continue;
       for (const t of linha.proposta.turnos) {
         const ini = COLUNA_ZERO + t.inicio * POR_HORA;
+        const largura = t.carga * POR_HORA;
+
+        /* A VIRADA DA MEIA-NOITE.
+
+           Um turno que entra às 23h e trabalha 6H sai às 05h: ele não
+           termina no fim da planilha, ele dá a volta. A primeira versão
+           somava as colunas e seguia em frente, escrevendo da coluna de
+           23:50 para a direita — fora da grade de 24 horas, num pedaço
+           da linha que ninguém olha. O efeito era uma base como o BVB,
+           com necessidade às 00h, 01h e 02h e nenhuma barra lá, porque
+           a onda que devia cobrir a madrugada tinha sido escrita no
+           vazio.
+
+           Agora a barra vira em dois pedaços, como no AJU: o primeiro
+           vai do horário de entrada até 23:50 e leva a quantidade e o
+           rótulo; o segundo começa em 00:00 e leva só a cor. */
+        const partes = [];
+        if (ini + largura - 1 <= COLUNA_ULTIMA) {
+          partes.push({ ini, fim: ini + largura - 1 });
+        } else {
+          partes.push({ ini, fim: COLUNA_ULTIMA });
+          const sobra = largura - (COLUNA_ULTIMA - ini + 1);
+          if (sobra > 0) partes.push({ ini: COLUNA_ZERO, fim: COLUNA_ZERO + sobra - 1 });
+        }
         barras.push({
-          ini, fim: ini + t.carga * POR_HORA - 1,
-          qtd: t.qtd, carga: t.carga,
+          ini, fim: partes[0].fim, partes, largura,
+          grupo: alvo.funcao + (alvo.comDescricao ? '|desc' : ''),
+          qtd: t.qtd, carga: t.carga, hora: t.inicio,
           rotulo: alvo.funcao + ',' + t.carga + 'H',
           descricao: alvo.comDescricao ? (alvo.descricao || 'TRIAGEM/DESEMBARQUE') : null,
           mol,
@@ -251,21 +362,75 @@
     for (const [linha, lista] of porLinha) {
       const novas = [];
       for (const b of lista) {
-        novas.push([letra(b.ini), celulaNumero(letra(b.ini) + linha, b.mol.sQtd, b.qtd)]);
-        novas.push([letra(b.ini + 1), celulaTexto(letra(b.ini + 1) + linha, b.mol.sRotulo, b.rotulo)]);
-        for (let k = b.ini + 2; k <= b.fim; k++) {
-          novas.push([letra(k), celulaVazia(letra(k) + linha, b.mol.sCorpo)]);
-        }
+        const partes = (b.partes && b.partes.length)
+          ? b.partes : [{ ini: b.ini, fim: b.fim }];
+        const largura = b.largura || (partes.reduce((n, p) => n + (p.fim - p.ini + 1), 0));
+
+        /* Só o primeiro pedaço leva quantidade e rótulo. O pedaço da
+           madrugada é a continuação do mesmo turno, não um turno novo:
+           repetir o número ali faria a planilha contar gente duas vezes
+           para quem somasse a olho. No AJU ele também vem só com a cor. */
+        partes.forEach((pt, iPt) => {
+          let de = pt.ini;
+          if (iPt === 0) {
+            novas.push([letra(pt.ini), celulaNumero(letra(pt.ini) + linha, b.mol.sQtd, b.qtd)]);
+            if (pt.fim >= pt.ini + 1) {
+              novas.push([letra(pt.ini + 1),
+                celulaTexto(letra(pt.ini + 1) + linha, b.mol.sRotulo, b.rotulo)]);
+            }
+            de = pt.ini + 2;
+          }
+          for (let k = de; k <= pt.fim; k++) {
+            novas.push([letra(k), celulaVazia(letra(k) + linha, b.mol.sCorpo)]);
+          }
+        });
+
         /* A descrição só cabe em barra larga.
 
            Um turno de 2H ocupa doze colunas de dez minutos, e entre a
            quantidade, o rótulo que transborda e "TRIAGEM/DESEMBARQUE"
            não há espaço para os três: sobra texto cortado por cima de
            texto. De 3H para cima cabe — e é o que a aba feita à mão
-           mostra, onde a descrição aparece nas barras de 3H, 4H e 6H. */
-        if (b.descricao && (b.fim - b.ini) >= 14) {
-          const meio = b.ini + Math.max(3, Math.floor((b.fim - b.ini) / 3));
-          novas.push([letra(meio), celulaTexto(letra(meio) + linha, b.mol.sRotulo, b.descricao)]);
+           mostra, onde a descrição aparece nas barras de 3H, 4H e 6H.
+
+           Numa barra que vira a meia-noite ela cai onde cair: no AJU, a
+           da onda das 23h está escrita às 02:00, já na madrugada. O
+           deslocamento é contado no tempo do turno e depois mapeado no
+           pedaço que o contém. */
+        if (b.descricao && largura >= 15) {
+          /* No meio do turno, não a um terço.
+
+             Conferido contra o AJU: a barra das 23h de 6H tem a
+             descrição às 02:00, que é exatamente a metade de 23h→05h.
+             A regra do terço acertava as barras do dia e errava as da
+             virada — numa de 3H entrando às 23h ela caía em 23:50, a
+             última coluna da planilha, e o texto vazava para fora da
+             grade de 24 horas.
+
+             O recuo das duas últimas colunas do pedaço é pelo mesmo
+             motivo: descrição encostada na borda sai cortada. */
+          const MARGEM = 12;          // duas horas: o que "TRIAGEM/DESEMBARQUE" ocupa
+          let desloc = Math.floor(largura / 2);
+          for (let i = 0; i < partes.length; i++) {
+            const pt = partes[i];
+            const tam = pt.fim - pt.ini + 1;
+            if (desloc < tam) {
+              let col = pt.ini + desloc;
+              /* Sem margem à direita o texto sai pela borda do pedaço:
+                 numa barra que entra às 20h e vira a meia-noite, o meio
+                 cai às 23:00 e as seis colunas que sobram não seguram
+                 "TRIAGEM/DESEMBARQUE" — ele vazava para fora da grade. */
+              if (col > pt.fim - MARGEM) {
+                const prox = partes[i + 1];
+                col = (prox && prox.fim - prox.ini + 1 > MARGEM)
+                  ? prox.ini + 1
+                  : Math.max(pt.ini + 2, pt.fim - MARGEM);
+              }
+              novas.push([letra(col), celulaTexto(letra(col) + linha, b.mol.sRotulo, b.descricao)]);
+              break;
+            }
+            desloc -= tam;
+          }
         }
       }
       xml = aplicarNaLinha(xml, linha, novas);
@@ -297,7 +462,8 @@
   }
 
   const api = {
-    COLUNA_ZERO, POR_HORA, LINHA_PRIMEIRA, PASSO_LINHA, LINHA_ULTIMA,
+    COLUNA_ZERO, POR_HORA, LINHA_PRIMEIRA, PASSO_LINHA, LINHA_ULTIMA, COLUNA_ULTIMA,
+    ORDEM_FUNCOES, ordemDoGrupo,
     letra, numero, celulasDaLinha, lerTextos, lerMolde, moldeDe,
     empacotar, barrasDoPlano, escreverAba, aplicarNaLinha, mapaDasAbas,
     celulaTexto, celulaNumero, celulaVazia,
