@@ -98,6 +98,7 @@ function pageGerador(el) {
           </div>
 
           <div class="gen3-actions">
+            <button class="gen3-act gen3-act-p" onclick="genOtimizar()">Otimizar distribuição</button>
             <button class="gen3-act gen3-act-p" onclick="genGoEscala()">Escala Capacity</button>
             <button class="gen3-act gen3-act-g" onclick="genGoComparador()">Comparar →</button>
             <button class="gen3-act gen3-act-s" onclick="genDownload()">
@@ -197,6 +198,17 @@ function genGenerate() {
     genReadXlsx(gFile, wb => {
       try {
         gBase = genDetectBase(wb) || gBase;
+        /* As linhas cruas de cada aba ficam guardadas porque o otimizador
+           de distribuição precisa do bloco "Quantidade por função", que
+           está ACIMA das barras e que genParse não lê — ele começa na
+           linha das barras e procura pares quantidade+rótulo. Ler o
+           arquivo duas vezes seria o mesmo trabalho feito em dobro. */
+        gLinhasPorAba = {};
+        for (const nome of wb.SheetNames) {
+          try {
+            gLinhasPorAba[nome] = XLSX.utils.sheet_to_json(wb.Sheets[nome], { header: 1, defval: null });
+          } catch (_) { /* aba ilegível não derruba o resto */ }
+        }
         gRows = genParse(wb);
         genRender();
         genSaveHistory();
@@ -209,6 +221,10 @@ function genGenerate() {
     });
   }, 50);
 }
+
+/* Linhas cruas por aba, preenchidas na leitura do arquivo. Só o
+   otimizador de distribuição usa; fica vazio enquanto nada for subido. */
+let gLinhasPorAba = {};
 
 function genParse(wb) {
   const rows = [];
@@ -574,6 +590,153 @@ function pageComparador(el) {
     </div>
   `;
 }
+
+/* ══════════════════════════════════════════════════════════════════
+   OTIMIZAR A DISTRIBUIÇÃO
+   ══════════════════════════════════════════════════════════════════
+
+   O dimensionamento traz, acima das barras, a NECESSIDADE por função
+   hora a hora — quantos de cada cargo cada hora do dia pede. As barras
+   abaixo dela são montadas à mão, base por base. Este bloco faz a
+   segunda sair da primeira e põe as duas lado a lado.
+
+   O arquivo não é tocado: tudo acontece sobre a cópia em memória, e o
+   que sai é uma proposta na tela. Aplicar ou não é decisão de quem olha.
+
+   Medido no dimensionamento real de uma base, com as mesmas ondas de
+   entrada que a operação já usa: 464 horas-homem por dia viraram 406,
+   com a mesma gente, cobrindo uma faixa da madrugada que a distribuição
+   à mão deixava sem ninguém. */
+
+/* A amarração de nomes mora no módulo, não aqui.
+
+   O arquivo chama o mesmo cargo de "AUX.RAMPA" no bloco da necessidade
+   e de "ASA" nas barras — sem letra em comum —, então é tabela de
+   sinônimos, e tabela é parte da regra, não da tela. Fica em
+   dimensiona.js, onde os testes alcançam e quem conhece a operação pode
+   corrigir sem mexer na página. */
+
+function genAbaAtual() {
+  /* As barras guardam a aba de origem; a necessidade tem de vir da
+     mesma. Com mais de uma aba no arquivo, usa a que tem barras — é a
+     que a operação está trabalhando. */
+  const comBarras = [...new Set(gRows.map((r) => r.sheetName))];
+  if (comBarras.length === 1) return comBarras[0];
+  const nomes = Object.keys(gLinhasPorAba || {});
+  return comBarras.find((n) => nomes.includes(n)) || comBarras[0] || nomes[0];
+}
+
+function genOtimizar() {
+  const D = (typeof Dimensiona !== 'undefined') ? Dimensiona : null;
+  if (!D) { genSetStatus('Otimizador não carregado nesta página.', 'err'); return; }
+  if (!gRows.length) { genSetStatus('Suba o dimensionamento primeiro.', 'err'); return; }
+
+  const aba = genAbaAtual();
+  const linhas = (gLinhasPorAba || {})[aba];
+  if (!linhas) { genSetStatus(`Não guardei as linhas da aba ${aba}.`, 'err'); return; }
+
+  const barras = gRows.filter((r) => r.sheetName === aba).map((r) => ({
+    minuto: genMinutoDe(r.entrada), qtd: Number(r.qtd || r.quantidade || 0),
+    funcao: r.funcao, ch: parseInt(r.carga, 10) || 0, desc: r.descricao || '',
+  })).filter((b) => b.qtd > 0 && b.ch > 0);
+
+  const p = D.propor(linhas, barras, {});
+  if (p.erro) { genSetStatus(p.erro, 'err'); return; }
+  for (const l of p.linhas) D.marcarFuros(l.atual, l.necessidade);
+  genMostrarProposta(aba, p);
+}
+
+const genMinutoDe = (hhmm) => {
+  const m = /^(\d{1,2}):(\d{2})/.exec(String(hhmm || ''));
+  return m ? (Number(m[1]) * 60 + Number(m[2])) : 0;
+};
+
+function genMostrarProposta(aba, p) {
+  const hh = (h) => String(h).padStart(2, '0') + 'h';
+  const dH = p.total.horas - p.totalAtual.horas;
+  const dP = p.total.pessoas - p.totalAtual.pessoas;
+  const sinal = (n, u) => `${n > 0 ? '+' : ''}${n} ${u}`;
+
+  const linhas = p.linhas.map((l) => {
+    const turnos = l.proposta.turnos.map((t) => `${t.qtd}×${t.carga}H ${hh(t.inicio)}`).join(' · ');
+    const furos = l.atual.furos.length
+      ? `<span class="gen3-furo" title="${l.atual.furos.map((f) => `${hh(f.hora)}: tem ${f.tem}, precisa ${f.precisa}`).join(' · ')}">${l.atual.furos.length} hora(s) sem ninguém hoje</span>`
+      : '';
+    const fora = l.fora.length
+      ? `<span class="gen3-furo" title="Nenhuma onda de entrada alcança estas horas">${l.fora.length} hora(s) fora do alcance das ondas</span>`
+      : '';
+    return `<tr>
+      <td>${genEsc(l.funcao)}</td>
+      <td class="r">${l.atual.horas} h<br><small>${l.atual.pessoas} pes</small></td>
+      <td class="r"><b>${l.proposta.horas} h</b><br><small>${l.proposta.pessoas} pes</small></td>
+      <td class="r ${l.proposta.horas < l.atual.horas ? 'gen3-bom' : (l.proposta.horas > l.atual.horas ? 'gen3-alto' : '')}">
+        ${sinal(l.proposta.horas - l.atual.horas, 'h')}</td>
+      <td><small>${genEsc(turnos)}</small>${furos ? '<br>' + furos : ''}${fora ? '<br>' + fora : ''}</td>
+    </tr>`;
+  }).join('');
+
+  /* As barras que não têm linha na necessidade precisam aparecer: sem
+     isso, "406h contra 464h" parece cobrir o arquivo inteiro quando às
+     vezes deixa um terço dele de fora. */
+  const fora = (p.foraDaNecessidade && p.foraDaNecessidade.length)
+    ? `<p class="gen3-nota"><b>${p.horasForaDaNecessidade} h/dia</b> ficaram fora desta conta:
+         ${p.foraDaNecessidade.map((x) => `${genEsc(x.cargo)} (${x.horas}h)`).join(' · ')}.
+         São cargos com barra no arquivo e sem linha no bloco "Quantidade por função" —
+         o motor não tem contra o que dimensioná-los.</p>`
+    : '';
+
+  const extra = p.extra
+    ? `<p class="gen3-nota">Uma onda a mais, às <b>${hh(p.extra.hora)}</b>, economizaria
+         <b>${p.extra.economiaHoras} h/dia</b> e custaria
+         ${p.extra.custoEhTeto ? 'no máximo ' : ''}<b>${p.extra.custoPessoas} pessoa(s)</b>${
+           p.extra.custoEhTeto
+             ? ' — essa onda fica a menos de 6 horas de outra, e nesse caso o custo em gente é teto, não previsão'
+             : ''}.
+         Abrir onda mexe em contrato e transporte, então a escolha é sua — o motor só mostra o preço.</p>`
+    : '';
+  const aviso = p.exato ? ''
+    : `<p class="gen3-nota">As ondas desta base se encavalam (ficam a menos de 6 horas umas das
+         outras), então esta proposta é válida mas pode não ser o mínimo absoluto.</p>`;
+
+  const alvo = document.getElementById('gen-proposta') || (() => {
+    const d = document.createElement('div');
+    d.id = 'gen-proposta';
+    d.className = 'gen3-proposta';
+    const res = document.getElementById('gen-result');
+    res.insertBefore(d, res.firstChild);
+    return d;
+  })();
+
+  alvo.innerHTML = `
+    <div class="gen3-prop-cab">
+      <div>
+        <div class="gen3-rp-label">Distribuição otimizada · aba ${genEsc(aba)}</div>
+        <div class="gen3-prop-ondas">entradas às ${p.ondas.map(hh).join(', ')} — as mesmas que já estão no arquivo</div>
+      </div>
+      <div class="gen3-prop-num">
+        <div><b>${p.total.horas} h</b> contra ${p.totalAtual.horas} h hoje
+          <span class="${dH < 0 ? 'gen3-bom' : 'gen3-alto'}">${sinal(dH, 'h/dia')}</span></div>
+        <div>${p.total.pessoas} pessoas contra ${p.totalAtual.pessoas}
+          <span class="${dP <= 0 ? 'gen3-bom' : 'gen3-alto'}">${sinal(dP, 'pes')}</span></div>
+      </div>
+      <button class="gen3-act gen3-act-s" onclick="genFecharProposta()">Fechar</button>
+    </div>
+    <table class="gen3-table gen3-prop-tab">
+      <thead><tr><th>Função</th><th class="r">Hoje</th><th class="r">Proposta</th><th class="r">Δ</th><th>Turnos propostos</th></tr></thead>
+      <tbody>${linhas}</tbody>
+    </table>
+    ${aviso}${fora}${extra}
+    <p class="gen3-nota">O arquivo não foi alterado — isto é proposta de tela, calculada sobre a cópia em memória.</p>`;
+  alvo.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+function genFecharProposta() {
+  const d = document.getElementById('gen-proposta');
+  if (d) d.remove();
+}
+
+const genEsc = (t) => String(t == null ? '' : t)
+  .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
 // ── Aderência — handled by aderencia.js ───────────────
 // Function defined in aderencia.js overwrites this placeholder

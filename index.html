@@ -64,6 +64,9 @@
 <script src="js/auth.js"></script>
 <script src="js/app.js"></script>
 <script src="js/escala.js"></script>
+<!-- Otimizador de distribuição do dimensionamento. Antes de pages.js
+     porque a página do Gerador o usa; é módulo puro, sem DOM. -->
+<script src="js/dimensiona.js"></script>
 <script src="js/pages.js"></script>
 <script src="js/admin.js"></script>
 <!-- Gerador de Folgas (aba do Admin). O motor lê e regrava o .xlsx na mão,

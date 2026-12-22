@@ -1,0 +1,545 @@
+/* O OTIMIZADOR DE DISTRIBUIÇÃO DO DIMENSIONAMENTO
+   ============================================================
+
+   O fixture é a FORMA do dimensionamento real de uma base — a curva de
+   necessidade hora a hora e as barras que a operação montou à mão —, com
+   os nomes das funções trocados. O arquivo do cliente não entra no
+   repositório; o que entra é o desenho dele, que é o que os testes
+   precisam para valer alguma coisa.
+
+   Os números abaixo não foram escolhidos: saíram de rodar o arquivo real
+   contra um solver de programação inteira (HiGHS) antes de escrever uma
+   linha de código. É contra ele que a forma fechada deste módulo é
+   cobrada. */
+
+const path = require('path');
+const D = require(path.join(__dirname, '..', 'js', 'dimensiona.js'));
+const FIX = require(path.join(__dirname, 'fixtures', 'dimensionamento.json'));
+
+let pass = 0, fail = 0;
+const sec = (t) => console.log(`\n\x1b[1m${t}\x1b[0m`);
+/* (condição, nome, detalhe) — nesta ordem. Escrevi a definição ao
+   contrário na primeira versão e metade das verificações passou no
+   vazio: o nome, sendo texto, era sempre verdadeiro. O sintoma na tela
+   era "✓ true", que é como um teste mente sem dar erro. */
+const ok = (cond, nome, detalhe) => {
+  if (cond) { pass++; console.log(`   \x1b[32m✓\x1b[0m ${nome}`); }
+  else { fail++; console.log(`   \x1b[31m✗\x1b[0m ${nome}${detalhe ? ` · ${detalhe}` : ''}`); }
+};
+/* eq chamava ok na ordem antiga e, por isso, TODA comparação deste
+   arquivo passava no vazio: o nome ia no lugar da condição e, sendo
+   texto, era sempre verdadeiro. Só apareceu quando quebrei o módulo de
+   propósito e o teste continuou verde. */
+const eq = (a, b, nome) => ok(a === b, nome, `veio ${JSON.stringify(a)}, esperado ${JSON.stringify(b)}`);
+
+/* Reconstrói as barras no formato que o módulo espera. */
+const barrasDe = (aba) => FIX[aba].barras.map(([minuto, qtd, funcao, ch, desc]) =>
+  ({ minuto, qtd, funcao, ch, desc }));
+/* O fixture guarda os números CRUS do arquivo — 3,2 e 9,6 —, não os
+   arredondados. É de propósito: o arredondamento é regra do módulo, e
+   se o fixture já viesse redondo o teste nunca saberia se ela existe. */
+const necDe = (aba, f) => FIX[aba].necessidade[f].map(D.inteiro);
+const ONDAS_BASE = [9, 16, 23];
+
+// ════════════════════════════════════════════════════════════════
+sec('1. A forma fechada de uma onda');
+{
+  /* Todos os turnos de uma onda entram na mesma hora, então a cobertura
+     é uma escada que só desce. Estes casos pequenos cobram a escada,
+     porque é dela que sai o plano inteiro. */
+  const p = (d6) => D.planoDaOnda(d6);
+
+  eq(JSON.stringify(p([5, 5, 5, 5, 5, 5])), JSON.stringify({ 6: 5, 4: 0, 3: 0, 2: 0 }),
+    'necessidade reta nas seis horas: só 6H, nenhum turno curto');
+  eq(JSON.stringify(p([5, 5, 0, 0, 0, 0])), JSON.stringify({ 6: 0, 4: 0, 3: 0, 2: 5 }),
+    'necessidade só nas duas primeiras horas: só 2H');
+  eq(JSON.stringify(p([5, 5, 3, 3, 1, 1])), JSON.stringify({ 6: 1, 4: 2, 3: 0, 2: 2 }),
+    'escada descendo: cada degrau vira uma carga');
+  eq(JSON.stringify(p([0, 0, 0, 0, 0, 0])), JSON.stringify({ 6: 0, 4: 0, 3: 0, 2: 0 }),
+    'sem necessidade, ninguém entra');
+
+  /* O caso que separa a conta certa da quase-certa: a necessidade SOBE no
+     meio da onda. Quem entrou já está lá, então o degrau de trás manda —
+     a cobertura não pode cair e voltar a subir. */
+  const sobe = p([1, 1, 5, 5, 1, 1]);
+  const cob = [0, 0, 0, 0, 0, 0];
+  for (const [L, q] of Object.entries(sobe)) for (let k = 0; k < Number(L); k++) cob[k] += q;
+  ok(cob.every((c, k) => c >= [1, 1, 5, 5, 1, 1][k]),
+    'necessidade que sobe no meio da onda é coberta mesmo assim · ' + JSON.stringify(cob));
+  eq(sobe[2], 0, 'e não sobra turno de 2H onde a necessidade ainda vai subir');
+
+  /* Quantidade negativa nunca pode sair daqui.
+
+     Cada carga é a diferença entre dois degraus da escada, e se a escada
+     deixar de ser monótona a subtração fica negativa. O número negativo
+     se cancela na soma da cobertura e o resultado continua parecendo
+     coberto — foi assim que uma quebra proposital passou despercebida —,
+     mas "menos quatro turnos de 2H" não é escala, é conta errada. */
+  for (const caso of [[1, 1, 5, 5, 1, 1], [1, 1, 9, 1, 1, 1], [0, 0, 9, 0, 0, 0],
+                      [2, 1, 3, 1, 4, 1], [0, 5, 0, 5, 0, 5]]) {
+    const r = p(caso);
+    ok(Object.values(r).every((q) => q >= 0),
+      `necessidade ${caso.join(',')} não gera quantidade negativa · ` + JSON.stringify(r));
+    const c2 = [0, 0, 0, 0, 0, 0];
+    for (const [L, q] of Object.entries(r)) for (let k = 0; k < Number(L); k++) c2[k] += q;
+    ok(c2.every((c, k) => c >= caso[k]),
+      `necessidade ${caso.join(',')} fica coberta · ` + JSON.stringify(c2));
+  }
+}
+
+// ════════════════════════════════════════════════════════════════
+sec('2. O plano do dia inteiro, contra o solver exato');
+{
+  /* Números apurados com HiGHS no arquivo real, antes deste código
+     existir. Se a forma fechada divergir, um dos dois está errado. */
+  const ESPERADO = {
+    'ASG LIMPEZA': { horas: 76, pessoas: 20 },
+    'AUX.LIDER': { horas: 48, pessoas: 11 },
+    'AUX.RAMPA': { horas: 184, pessoas: 44 },
+    'AUX.RAMPA TRI-DES': { horas: 48, pessoas: 11 },
+    'OP.EQUIPAMENTOS': { horas: 50, pessoas: 12 },
+  };
+  let totH = 0, totP = 0;
+  for (const [f, esperado] of Object.entries(ESPERADO)) {
+    const r = D.otimizar(necDe('BASE_A', f), ONDAS_BASE);
+    totH += r.horas; totP += r.pessoas;
+    ok(r.horas === esperado.horas && r.pessoas === esperado.pessoas,
+      `${f}: ${esperado.horas}h / ${esperado.pessoas} pessoas (o mesmo que o solver exato)`,
+      `veio ${r.horas}h / ${r.pessoas}`);
+    ok(r.furos.length === 0, `${f}: nenhuma hora descoberta`,
+      r.furos.length ? JSON.stringify(r.furos.slice(0, 3)) : '');
+  }
+  eq(totH, 406, 'o dia inteiro fecha em 406 horas-homem');
+  eq(totP, 98, 'com 98 pessoas');
+}
+
+// ════════════════════════════════════════════════════════════════
+sec('3. A cobertura é conferida por fora, não pela palavra do otimizador');
+{
+  /* Recalcula a cobertura a partir dos turnos devolvidos, sem usar o
+     vetor que o próprio módulo montou: é a única forma de o teste pegar
+     um erro que esteja nos dois lugares ao mesmo tempo. */
+  for (const f of Object.keys(FIX.BASE_A.necessidade)) {
+    const nec = necDe('BASE_A', f);
+    const r = D.otimizar(nec, ONDAS_BASE);
+    const cob = new Array(24).fill(0);
+    for (const t of r.turnos) {
+      for (let k = 0; k < t.carga; k++) cob[(t.inicio + k) % 24] += t.qtd;
+    }
+    const furos = cob.map((c, h) => (c < nec[h] ? h : -1)).filter((h) => h >= 0);
+    ok(furos.length === 0, `${f}: cobertura recontada do zero não tem furo`,
+      furos.length ? `horas ${furos.join(',')}` : '');
+    ok(JSON.stringify(cob) === JSON.stringify(r.cobertura),
+      `${f}: a cobertura que o módulo relata é a que os turnos produzem`);
+  }
+}
+
+// ════════════════════════════════════════════════════════════════
+sec('4. O dia dá a volta: turno que entra às 23h cobre a madrugada');
+{
+  const nec = new Array(24).fill(0);
+  nec[23] = 3; nec[0] = 3; nec[1] = 2; nec[2] = 3;
+  const r = D.otimizar(nec, [23]);
+  ok(r.furos.length === 0, 'necessidade de 23h a 02h é coberta por uma onda das 23h');
+  ok(r.cobertura[0] >= 3 && r.cobertura[2] >= 3,
+    'e a cobertura atravessa a meia-noite · ' + JSON.stringify(r.cobertura.slice(0, 3)));
+  eq(r.turnos.length, 1, 'com um único tipo de turno');
+  eq(r.turnos[0].carga, 4, 'de 4H, que é o que cobre 23h a 03h');
+}
+
+// ════════════════════════════════════════════════════════════════
+sec('5. Ondas que não alcançam a necessidade são denunciadas');
+{
+  /* Em AJU as ondas de 09h, 16h e 23h com carga máxima de 6H não chegam
+     nas 05h, nem nas 15h, nem nas 22h. Se a necessidade pedir gente ali,
+     não existe combinação de cargas que resolva — falta uma onda. Dizer
+     isso é melhor que devolver uma proposta furada. */
+  const nec = new Array(24).fill(0);
+  nec[9] = 3; nec[15] = 4;
+  const fora = D.horasForaDeAlcance(nec, ONDAS_BASE);
+  eq(JSON.stringify(fora), JSON.stringify([15]),
+    'a hora que nenhuma onda alcança é apontada');
+  eq(D.horasForaDeAlcance([...Array(24)].map((_, h) => (h === 9 ? 3 : 0)), ONDAS_BASE).length, 0,
+    'e uma necessidade dentro do alcance não gera alarme');
+}
+
+// ════════════════════════════════════════════════════════════════
+sec('6. Encavalamento de ondas é detectado e declarado');
+{
+  ok(!D.temEncavalamento([9, 16, 23]),
+    'as ondas reais de AJU não se encavalam — 7, 7 e 10 horas de distância');
+  ok(D.temEncavalamento([16, 17, 23]),
+    'ondas a uma hora de distância se encavalam: 6H da primeira ainda está no pátio');
+  ok(D.temEncavalamento([2, 9, 16, 23]),
+    'e a volta do dia conta: 23h mais 6H alcança 05h, passando por cima das 02h');
+  ok(D.otimizar(necDe('BASE_A', 'ASG LIMPEZA'), ONDAS_BASE).exato,
+    'o resultado se declara exato quando as ondas não se encavalam');
+  ok(!D.otimizar(necDe('BASE_A', 'ASG LIMPEZA'), [16, 17, 23]).exato,
+    'e não se declara exato quando se encavalam');
+
+  /* Encavalado continua VÁLIDO: pode não ser o mínimo, mas não deixa
+     ninguém descoberto. É a propriedade que permite usar a forma fechada
+     em qualquer configuração sem medo. */
+  for (const ondas of [[2, 9, 16, 23], [0, 4, 8, 12, 16, 20], [1, 5, 9, 13, 17, 21]]) {
+    let furos = 0;
+    for (const f of Object.keys(FIX.BASE_A.necessidade)) {
+      furos += D.otimizar(necDe('BASE_A', f), ondas).furos.length;
+    }
+    ok(furos === 0, `ondas ${ondas.join('/')}: encavalado, mas sem furo`, `${furos} furos`);
+  }
+
+  /* Encavalar não é o mesmo que alcançar. 16h, 17h e 23h se encavalam E
+     deixam o miolo do dia fora do alcance: das 05h às 15h não chega
+     ninguém. O furo que aparece aí não é defeito do otimizador — é a
+     escolha de ondas que não fecha o dia, e quem tem de dizer isso é
+     horasForaDeAlcance, antes de qualquer proposta. */
+  const apertado = [16, 17, 23];
+  const foraMiolo = D.horasForaDeAlcance(necDe('BASE_A', 'AUX.RAMPA'), apertado);
+  ok(foraMiolo.length > 0,
+    `ondas 16/17/23 deixam ${foraMiolo.length} hora(s) do dia fora de alcance`);
+  ok(foraMiolo.includes(9) && foraMiolo.includes(12),
+    'incluindo o miolo da manhã e do meio-dia · ' + foraMiolo.join(','));
+}
+
+// ════════════════════════════════════════════════════════════════
+sec('7. A leitura do arquivo acha o bloco sem depender da linha');
+{
+  /* O bloco muda de linha conforme a aba — e dentro da linha, o nome da
+     função mora na coluna da âncora, não na primeira coluna com texto:
+     a linha do Operador tem "Staff Alocação" na coluna A. */
+  const linhas = [];
+  linhas[94] = []; linhas[94][4] = 'Quantidade por função';
+  linhas[95] = []; linhas[95][4] = 'ASG';
+  linhas[96] = []; linhas[96][4] = 'Aux.Lider';
+  linhas[97] = []; linhas[97][0] = 'Staff Alocação'; linhas[97][4] = 'Operador Equip';
+  linhas[98] = []; linhas[98][0] = 'Qtd'; linhas[98][1] = 'Cargo';
+  // hora 9 começa na coluna 5 + 6*9 = 59
+  linhas[95][5 + 6 * 9] = 3.2;
+  linhas[96][5 + 6 * 9] = 3.2;
+  linhas[97][5 + 6 * 9] = 6.4;
+
+  const r = D.lerNecessidade(linhas, {});
+  ok(!!r, 'o bloco é encontrado pela âncora');
+  eq(r.ancora.linha, 94, 'na linha certa');
+  eq(r.funcoes.length, 3, 'com as três funções, parando no cabeçalho da tabela de staff');
+  eq(r.funcoes[2].nome, 'Operador Equip',
+    'e o nome vem da coluna da âncora, não da coluna A com "Staff Alocação"');
+  eq(r.funcoes[0].horas[9], 3, '3,2 é lido como 3');
+  eq(r.funcoes[2].horas[9], 6, 'e 6,4 como 6');
+
+  /* Os números deste arquivo são múltiplos de 1,6, então 1 pessoa cravada
+     nunca aparece nele — e um filtro que exigisse "maior que 1" passaria
+     despercebido aqui para reaparecer noutra base, engolindo a única
+     pessoa de uma hora. O limite é maior que ZERO. */
+  const miudos = [];
+  miudos[0] = []; miudos[0][4] = 'Quantidade por função';
+  miudos[1] = []; miudos[1][4] = 'UMA PESSOA SÓ';
+  miudos[1][5 + 6 * 3] = 1;      // 1 cravado às 03h
+  miudos[1][5 + 6 * 4] = 0.6;    // 0,6 às 04h: arredonda para 1
+  miudos[1][5 + 6 * 5] = 0.4;    // 0,4 às 05h: arredonda para 0
+  const rm = D.lerNecessidade(miudos, {});
+  eq(rm.funcoes[0].horas[3], 1, 'necessidade de exatamente 1 pessoa é lida, não descartada');
+  eq(rm.funcoes[0].horas[4], 1, '0,6 sobe para 1 e também entra');
+  eq(rm.funcoes[0].horas[5], 0, 'e 0,4 desce para 0, que é ninguém');
+  ok(!rm.funcoes[0].vazia, 'uma função com uma pessoa só não é tratada como vazia');
+}
+
+// ════════════════════════════════════════════════════════════════
+sec('8. Arredondamento: 3,2 vira 3 e 3,6 vira 4');
+{
+  eq(D.inteiro(3.2), 3, '3,2 desce para 3');
+  eq(D.inteiro(3.6), 4, '3,6 sobe para 4');
+  eq(D.inteiro(4.8), 5, '4,8 sobe para 5');
+  eq(D.inteiro(9.6), 10, '9,6 sobe para 10');
+  eq(D.inteiro(1.6), 2, '1,6 sobe para 2');
+  eq(D.inteiro(3.5), 4, 'e a metade exata sobe, como manda a regra da operação');
+  eq(D.inteiro(8), 8, 'inteiro continua inteiro');
+}
+
+// ════════════════════════════════════════════════════════════════
+sec('9. As ondas saem das barras que já existem no arquivo');
+{
+  const ondas = D.ondasDasBarras(barrasDe('BASE_A'));
+  eq(JSON.stringify(ondas), JSON.stringify([9, 16, 23]),
+    'os três horários de entrada da base são lidos das próprias barras');
+
+  /* A barra que entra 16:20 pertence à onda das 16h: o minuto é
+     informação da barra, a onda é a hora. */
+  const comQuebrado = D.ondasDasBarras([{ minuto: 16 * 60 + 20, qtd: 1, ch: 3 }]);
+  eq(JSON.stringify(comQuebrado), JSON.stringify([16]),
+    'entrada às 16:20 conta como onda das 16h');
+  eq(D.ondasDasBarras([]).length, 0, 'aba sem barra nenhuma não inventa onda');
+}
+
+// ════════════════════════════════════════════════════════════════
+sec('10. A proposta contra a distribuição que está no arquivo');
+{
+  const linhas = [];
+  linhas[0] = []; linhas[0][4] = 'Quantidade por função';
+  Object.entries(FIX.BASE_A.necessidade).forEach(([nome, horas], i) => {
+    linhas[i + 1] = []; linhas[i + 1][4] = nome;
+    horas.forEach((v, h) => { if (v) linhas[i + 1][5 + 6 * h] = v; });
+  });
+  const barras = barrasDe('BASE_A');
+
+  /* Sem passar `casar`: a amarração de nomes é do próprio módulo agora,
+     e é ela que o teste tem de exercitar. O arquivo chama o mesmo cargo
+     de "AUX.RAMPA" em cima e de "ASA" embaixo — não há prefixo comum,
+     então é a tabela de sinônimos que decide. */
+  const p = D.propor(linhas, barras, {});
+  ok(!p.erro, 'a proposta é montada sem erro' + (p.erro ? ` · ${p.erro}` : ''));
+  eq(JSON.stringify(p.ondas), JSON.stringify([9, 16, 23]), 'nas ondas do próprio arquivo');
+  eq(p.total.horas, 406, 'a proposta fecha em 406 horas-homem');
+  eq(p.total.pessoas, 98, 'com 98 pessoas');
+  eq(p.totalAtual.horas, 464, 'contra 464 horas da distribuição que está no arquivo');
+  eq(p.totalAtual.pessoas, 98, 'que usa as mesmas 98 pessoas');
+  ok(p.exato, 'e o resultado se declara exato, porque as ondas não se encavalam');
+  eq(p.total.furos, 0, 'a proposta não deixa hora descoberta');
+
+  /* O furo que a distribuição à mão tem hoje: a função especial não tem
+     ninguém de madrugada. É o achado que motivou a conta toda, e o teste
+     guarda que a comparação continua mostrando isso. */
+  const especial = p.linhas.find((l) => /TRI-?DES/i.test(l.funcao));
+  D.marcarFuros(especial.atual, especial.necessidade);
+  const noturnos = especial.atual.furos.filter((f) => f.hora >= 23 || f.hora <= 4);
+  ok(noturnos.length >= 5,
+    `a distribuição atual fica sem ninguém de madrugada na função especial (${noturnos.length} horas)`);
+  ok(especial.proposta.furos.length === 0, 'e a proposta cobre essa madrugada');
+}
+
+// ════════════════════════════════════════════════════════════════
+sec('10b. Os nomes: a legenda da necessidade manda');
+{
+  /* O bloco "Quantidade por função" traz os nomes OFICIAIS, que a
+     operação padronizou. As barras trazem os nomes curtos do dia a dia.
+     Entre "AUX.RAMPA" e "ASA" não há letra em comum, então nenhuma
+     comparação esperta resolve: é tabela de sinônimos, e o nome que sai
+     na proposta é sempre o oficial. */
+  const casos = [
+    [{ funcao: 'ASG LIMPEZA', desc: '' }, 'ASG LIMPEZA', true, 'nome igual dos dois lados'],
+    [{ funcao: 'AUX. LIDER', desc: '' }, 'AUX.LIDER', true, 'só o espaço e o ponto diferem'],
+    [{ funcao: 'ASA', desc: '' }, 'AUX.RAMPA', true, 'ASA é AUX.RAMPA, sem nenhuma letra em comum'],
+    [{ funcao: 'OPERADOR', desc: '' }, 'OP.EQUIPAMENTOS', true, 'OPERADOR é OP.EQUIPAMENTOS'],
+    [{ funcao: 'ASA', desc: 'TRIAGEM/DESEMBARQUE' }, 'AUX.RAMPA TRI-DES', true,
+      'a especialidade casa pelo texto ao lado da barra'],
+    [{ funcao: 'ASA', desc: 'TRIAGEM/DESEMBARQUE' }, 'AUX.RAMPA', false,
+      'barra de triagem NÃO entra na rampa comum'],
+    [{ funcao: 'ASA', desc: '' }, 'AUX.RAMPA TRI-DES', false,
+      'e rampa comum não entra na triagem'],
+    [{ funcao: 'AGENTE PAX', desc: '' }, 'AUX.RAMPA', false, 'cargo de outra área não casa'],
+    [{ funcao: 'OPERADORIII', desc: '' }, 'OP.EQUIPAMENTOS', false,
+      'OPERADORIII é outro cargo — o casamento é exato, não por começo de palavra'],
+    [{ funcao: 'ENC. LIMPEZA', desc: '' }, 'ASG LIMPEZA', false,
+      'encarregado de limpeza não é ASG, mesmo compartilhando a palavra'],
+  ];
+  for (const [barra, oficial, esperado, porque] of casos) {
+    eq(D.casarPadrao(barra, oficial), esperado, `${barra.funcao} × ${oficial}: ${porque}`);
+  }
+
+  /* O nome oficial é o que aparece na proposta, não o da barra. */
+  const linhas = [];
+  linhas[0] = []; linhas[0][4] = 'Quantidade por função';
+  Object.entries(FIX.BASE_A.necessidade).forEach(([nome, horas], i) => {
+    linhas[i + 1] = []; linhas[i + 1][4] = nome;
+    horas.forEach((v, h) => { if (v) linhas[i + 1][5 + 6 * h] = v; });
+  });
+  const p = D.propor(linhas, barrasDe('BASE_A'), {});
+  const nomes = p.linhas.map((l) => l.funcao);
+  ok(nomes.includes('AUX.RAMPA') && !nomes.includes('ASA'),
+    'a proposta sai com AUX.RAMPA, o nome oficial — nunca com ASA · ' + nomes.join(' / '));
+  ok(nomes.includes('OP.EQUIPAMENTOS') && !nomes.includes('OPERADOR'),
+    'e com OP.EQUIPAMENTOS, não OPERADOR');
+  eq(JSON.stringify(nomes), JSON.stringify(Object.keys(FIX.BASE_A.necessidade)),
+    'na mesma ordem em que estão na planilha');
+}
+
+// ════════════════════════════════════════════════════════════════
+sec('10c. As barras que não têm linha na necessidade são declaradas');
+{
+  /* Numa base grande, um terço do arquivo é cargo que não aparece no
+     bloco de necessidade: supervisor, líder de operações, agente de pax,
+     encarregado de limpeza. Gente real, escalada, fora desta conta.
+
+     Comparar "406h contra 464h" sem dizer que 97 horas ficaram de fora
+     é comparar coisas diferentes e deixar quem lê achando que a proposta
+     cobre o arquivo inteiro. */
+  const linhas = [];
+  linhas[0] = []; linhas[0][4] = 'Quantidade por função';
+  Object.entries(FIX.BASE_B.necessidade).forEach(([nome, horas], i) => {
+    linhas[i + 1] = []; linhas[i + 1][4] = nome;
+    horas.forEach((v, h) => { if (v) linhas[i + 1][5 + 6 * h] = v; });
+  });
+  const p = D.propor(linhas, barrasDe('BASE_B'), {});
+  ok(!p.erro, 'a base grande é processada' + (p.erro ? ` · ${p.erro}` : ''));
+  ok(p.foraDaNecessidade.length > 0,
+    `cargos sem linha na necessidade são listados (${p.foraDaNecessidade.length})`);
+  ok(p.horasForaDaNecessidade > 0,
+    `com as horas que representam (${p.horasForaDaNecessidade}h/dia)`);
+
+  const nomesFora = p.foraDaNecessidade.map((x) => x.cargo);
+  ok(nomesFora.some((n) => /AGENTE PAX/i.test(n)),
+    'agente de pax entra na lista dos que ficaram de fora · ' + nomesFora.join(', '));
+  ok(nomesFora.some((n) => /SUPERVISOR/i.test(n)), 'e supervisor também');
+  ok(!nomesFora.some((n) => /^ASA$/i.test(n)),
+    'enquanto ASA, que casa com AUX.RAMPA, NÃO aparece como fora');
+
+  /* A soma tem de fechar: toda barra ou entrou numa linha, ou está na
+     lista de fora. Nenhuma pode sumir no meio do caminho. */
+  const horasTodas = FIX.BASE_B.barras.reduce((n, [, q, , ch]) => n + q * ch, 0);
+  const horasDentro = p.linhas.reduce((n, l) => n + l.atual.horas, 0);
+  eq(horasDentro + p.horasForaDaNecessidade, horasTodas,
+    `as horas fecham: ${horasDentro} dentro + ${p.horasForaDaNecessidade} fora = ${horasTodas} no arquivo`);
+
+  /* Esta base entra com gente de hora em hora em alguns trechos, então
+     as ondas se encavalam — e o resultado precisa dizer isso em vez de
+     se apresentar como mínimo absoluto. */
+  ok(!p.exato, `as ondas desta base se encavalam, e a proposta não se declara exata`);
+}
+
+// ════════════════════════════════════════════════════════════════
+sec('10d. Ondas muitas e coladas: a janela de cada uma para na seguinte');
+{
+  /* Uma base entra com gente de hora em hora em alguns trechos — onze
+     horários de entrada contra os três da outra. Deixar cada onda
+     enxergar as seis horas à frente comprometia a onda das 13h com a
+     necessidade das 16h, e para alcançá-la ela precisava de turnos de
+     6H que passavam três horas vazias: 572 horas-homem, PIOR que a
+     distribuição feita à mão. Uma proposta que piora é pior que nenhuma.
+
+     Truncando a janela de cada onda onde a próxima entra, a necessidade
+     das 16h passa a ser servida pela onda das 16h, que está do lado. */
+  const ondas = [...new Set(FIX.BASE_B.barras.map(([m]) => Math.floor(m / 60)))].sort((a, b) => a - b);
+  ok(ondas.length >= 10, `a base tem muitas ondas (${ondas.length}): ${ondas.join(',')}`);
+
+  let horas = 0, furos = 0;
+  for (const f of Object.keys(FIX.BASE_B.necessidade)) {
+    const r = D.otimizar(necDe('BASE_B', f), ondas);
+    horas += r.horas; furos += r.furos.length;
+  }
+  const hoje = FIX.BASE_B.barras.reduce((n, [, q, fn, ch, desc]) => {
+    const casa = Object.keys(FIX.BASE_B.necessidade)
+      .some((nome) => D.casarPadrao({ funcao: fn, desc }, nome));
+    return n + (casa ? q * ch : 0);
+  }, 0);
+
+  eq(furos, 0, 'nenhuma hora fica descoberta');
+  ok(horas < hoje,
+    `a proposta economiza em vez de piorar: ${horas}h contra ${hoje}h de hoje`);
+  ok(horas <= 290,
+    `e fica perto do mínimo exato, que é 265h (veio ${horas}h)`);
+
+  /* A janela da ÚLTIMA onda do dia é a que mais erra fácil: ela precisa
+     dar a volta na meia-noite. O resto do JavaScript guarda o sinal, e
+     (3 - 23) % 24 dá -20 em vez de 4 — com janela negativa, a onda da
+     noite não cobre nada e a madrugada sai descoberta. */
+  const sóNoite = new Array(24).fill(0);
+  sóNoite[23] = 4; sóNoite[0] = 4; sóNoite[1] = 3;
+  const r = D.otimizar(sóNoite, [3, 23]);
+  eq(r.furos.length, 0, 'a onda das 23h cobre a virada da meia-noite mesmo com outra onda às 03h');
+  ok(r.horas <= 12, `sem gastar horas à toa para isso (${r.horas}h)`);
+
+  /* As duas varreduras empatam em tudo que consegui construir: ondas de
+     hora em hora, ondas coladas com necessidade só no fim, duas ondas a
+     uma hora com necessidade longa. Quem resolve o caso ruim é a
+     truncada; a larga é rede de segurança sem caso próprio, e este
+     comentário existe para que ninguém leia o `min` das duas achando
+     que há um teste cobrindo a escolha. */
+  for (const [ondas, dem] of [
+    [[0, 1, 2, 3], [0, 1, 2, 3]],
+    [[0, 1, 2, 3], [3]],
+    [[8, 9], [8, 9, 10, 11, 12, 13, 14]],
+  ]) {
+    const d = new Array(24).fill(0); dem.forEach((h) => { d[h] = 4; });
+    const larga = D.varrer(d, ondas, false), trunc = D.varrer(d, ondas, true);
+    ok(trunc.furos.length === 0 && trunc.horas <= larga.horas,
+      `ondas ${ondas.join(',')}: truncada não perde da larga (${trunc.horas}h contra ${larga.horas}h)`);
+  }
+
+  /* E a base de ondas espaçadas não pode mudar por causa desta lógica:
+     onde as ondas estão a 7 horas umas das outras, as duas estratégias
+     dão o mesmo, e esse mesmo é o ótimo conferido com solver exato. */
+  let espacada = 0;
+  for (const f of Object.keys(FIX.BASE_A.necessidade)) {
+    espacada += D.otimizar(necDe('BASE_A', f), ONDAS_BASE).horas;
+  }
+  eq(espacada, 406, 'a base de três ondas continua em 406h, o ótimo conferido');
+}
+
+// ════════════════════════════════════════════════════════════════
+sec('11. O que uma onda a mais compraria');
+{
+  const porFuncao = Object.entries(FIX.BASE_A.necessidade).map(([nome, horas]) => ({ nome, horas }));
+  const extra = D.ondaExtra(porFuncao, ONDAS_BASE);
+  ok(!!extra, 'o módulo diz qual seria a quarta onda');
+  ok(extra.economiaHoras > 0, `ela economiza horas (${extra.economiaHoras}h/dia)`);
+  ok(extra.custoPessoas > 0,
+    `e custa gente (${extra.custoPessoas} pessoas), que é o lado que a conta de horas esconde`);
+  ok(extra.hora >= 0 && extra.hora < 24, `num horário do dia (${extra.hora}h)`);
+
+  /* O custo em gente de uma onda nova costuma sair conservador, porque
+     a onda nova quase sempre encavala com alguma que já existe e o
+     método não credita a uma a cobertura da outra. Medido contra um
+     solver exato: 27 pessoas onde o mínimo real eram 13. Apresentar isso
+     como número fechado seria mentir num dado de decisão. */
+  ok('custoEhTeto' in extra, 'o resultado diz se o custo em gente é teto ou número fechado');
+  const vizinha = D.ondaExtra(porFuncao, [9, 16]);
+  ok(!vizinha || typeof vizinha.custoEhTeto === 'boolean',
+    'e diz isso em qualquer conjunto de ondas');
+  ok(D.ondaExtra(porFuncao, ONDAS_BASE).custoEhTeto === true,
+    'com as ondas desta base, a quarta encavala e o custo sai como teto');
+}
+
+// ════════════════════════════════════════════════════════════════
+sec('12. As abas que ainda não têm distribuição nenhuma');
+{
+  /* Só uma base do arquivo real tem as barras montadas; as outras têm a
+     necessidade preenchida e nada embaixo. É onde a opção paga o
+     trabalho, e por isso o caso é testado. */
+  for (const aba of ['BASE_C']) {
+    eq(FIX[aba].barras.length, 0, `${aba} não tem barra nenhuma no arquivo`);
+    let horas = 0, furos = 0;
+    for (const f of Object.keys(FIX[aba].necessidade)) {
+      const nec = necDe(aba, f);
+      horas += D.otimizar(nec, ONDAS_BASE).horas;
+      furos += D.horasForaDeAlcance(nec, ONDAS_BASE).length;
+    }
+    ok(horas > 0,
+      `${aba}: o motor tem o que propor a partir da necessidade (${horas}h-homem)`);
+    ok(furos > 0,
+      `${aba}: e avisa que as ondas de AJU não cobrem o dia desta base (${furos} horas fora de alcance)`);
+  }
+
+  /* SSA tem o bloco, com os rótulos das funções, e nenhum número. É caso
+     real do arquivo e não pode virar proposta vazia passando por boa: o
+     módulo precisa dizer que não há o que otimizar. */
+  const vazia = [];
+  vazia[0] = []; vazia[0][4] = 'Quantidade por função';
+  Object.keys(FIX.BASE_D.necessidade).forEach((nome, i) => {
+    vazia[i + 1] = []; vazia[i + 1][4] = nome;
+  });
+  const rVazia = D.propor(vazia, [], { ondas: ONDAS_BASE });
+  ok(!!rVazia.erro && /sem n[úu]meros/i.test(rVazia.erro),
+    'aba com o bloco presente mas sem números é denunciada: ' + rVazia.erro);
+  const lidoVazio = D.lerNecessidade(vazia, {});
+  ok(lidoVazio.funcoes.every((f) => f.vazia),
+    'e cada função dessa aba vem marcada como vazia, não como zero legítimo');
+
+  const linhas = [];
+  linhas[0] = []; linhas[0][4] = 'Quantidade por função';
+  Object.entries(FIX.BASE_C.necessidade).forEach(([nome, horas], i) => {
+    linhas[i + 1] = []; linhas[i + 1][4] = nome;
+    horas.forEach((v, h) => { if (v) linhas[i + 1][5 + 6 * h] = v; });
+  });
+  const semBarras = D.propor(linhas, [], {});
+  ok(!!semBarras.erro && /entra/i.test(semBarras.erro),
+    'sem barras e sem ondas informadas, o módulo pede os horários em vez de inventar: ' + semBarras.erro);
+
+  const comOndas = D.propor(linhas, [], { ondas: ONDAS_BASE });
+  ok(!comOndas.erro, 'e com os horários informados, propõe normalmente');
+  ok(comOndas.total.horas > 0, `${comOndas.total.horas}h-homem propostas para uma base que não tinha nada`);
+}
+
+// ════════════════════════════════════════════════════════════════
+console.log('');
+if (fail) { console.log(`\x1b[31m✗ ${fail} falha(s) de ${pass + fail}\x1b[0m`); process.exit(1); }
+console.log(`\x1b[32m✓ ${pass} verificações passaram\x1b[0m`);
