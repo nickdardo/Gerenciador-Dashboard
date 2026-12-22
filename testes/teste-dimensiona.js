@@ -466,6 +466,117 @@ sec('10d. Ondas muitas e coladas: a janela de cada uma para na seguinte');
 }
 
 // ════════════════════════════════════════════════════════════════
+sec('10e. Base em branco: os horários de entrada saem da necessidade');
+{
+  /* Quase toda aba do dimensionamento tem a necessidade preenchida e
+     NENHUMA barra — distribuir ali ainda não foi feito. Para essas não
+     há horário de entrada para ler, e é por isso que o motor precisa
+     tirá-lo da própria curva. */
+  const pf = (aba) => Object.entries(FIX[aba].necessidade)
+    .map(([nome, horas]) => ({ nome, horas: horas.map(D.inteiro) }));
+
+  /* Começo de cada bloco de horas seguidas com gente pedida. */
+  const d = new Array(24).fill(0);
+  [6, 7, 8, 16, 17].forEach((h) => { d[h] = 3; });
+  eq(JSON.stringify(D.ondasBrutas(d)), JSON.stringify([6, 16]),
+    'dois blocos de necessidade dão duas ondas, no começo de cada um');
+
+  /* Bloco mais longo que a maior carga precisa de mais de uma onda:
+     turno de 6H não alcança o fim de um bloco de 13 horas. Sem isto,
+     três bases do arquivo real ficavam impossíveis de cobrir. */
+  const longo = new Array(24).fill(0);
+  for (let h = 8; h <= 20; h++) longo[h] = 4;
+  const ondasLongo = D.ondasBrutas(longo);
+  ok(ondasLongo.length >= 3,
+    `bloco de 13 horas recebe ${ondasLongo.length} ondas, não uma só · ` + ondasLongo.join(','));
+  ok(ondasLongo.every((s, i) => i === 0 || s - ondasLongo[i - 1] <= 6),
+    'com no máximo 6 horas entre elas, que é o alcance de um turno');
+  const semFuro = D.otimizar(longo, ondasLongo);
+  eq(semFuro.furos.length, 0, 'e com elas o bloco inteiro fica coberto');
+
+  const diaInteiro = new Array(24).fill(5);
+  ok(D.ondasBrutas(diaInteiro).length === 4,
+    'necessidade o dia todo vira quatro ondas de 6 em 6 horas');
+  eq(D.ondasBrutas(new Array(24).fill(0)).length, 0, 'sem necessidade, nenhuma onda');
+
+  /* O teste que mais vale: rodando na base que JÁ tinha distribuição
+     feita à mão, o motor chega sozinho nos mesmos horários que a
+     operação usa. Não é coincidência confortável — é o sinal de que a
+     regra tem sentido operacional e não só aritmético. */
+  const sugeridas = D.ondasSugeridas(pf('BASE_A'));
+  eq(JSON.stringify(sugeridas), JSON.stringify([9, 16, 23]),
+    'sem ver barra nenhuma, o motor chega nos mesmos três horários da operação');
+  let horas = 0, pessoas = 0;
+  for (const f of pf('BASE_A')) {
+    const r = D.otimizar(f.horas, sugeridas);
+    horas += r.horas; pessoas += r.pessoas;
+  }
+  eq(horas, 406, 'e no mesmo plano: 406 horas-homem');
+  eq(pessoas, 98, 'com as mesmas 98 pessoas da distribuição manual');
+
+  /* O enxugamento não pode abrir furo em base nenhuma. */
+  for (const aba of Object.keys(FIX)) {
+    const funcoes = pf(aba).filter((f) => f.horas.some((v) => v > 0));
+    if (!funcoes.length) continue;
+    const o = D.ondasSugeridas(funcoes);
+    ok(o.length > 0, `${aba}: o motor sugere horários (${o.join(',')})`);
+    let furos = 0;
+    for (const f of funcoes) furos += D.otimizar(f.horas, o).furos.length;
+    eq(furos, 0, `${aba}: os horários sugeridos cobrem a necessidade inteira`);
+    ok(o.length <= 8, `${aba}: e são poucos o bastante para a operação tocar (${o.length})`);
+  }
+}
+
+// ════════════════════════════════════════════════════════════════
+sec('10f. A varredura das abas: quais estão em branco');
+{
+  /* O card varre o arquivo e separa três casos: aba com barras que
+     casam (já distribuída), aba com necessidade e sem barra (em branco,
+     que é o motivo do card existir) e aba sem números no bloco. */
+  const classificar = (aba) => {
+    const linhas = [];
+    linhas[0] = []; linhas[0][4] = 'Quantidade por função';
+    Object.entries(FIX[aba].necessidade).forEach(([nome, horas], i) => {
+      linhas[i + 1] = []; linhas[i + 1][4] = nome;
+      horas.forEach((v, h) => { if (v) linhas[i + 1][5 + 6 * h] = v; });
+    });
+    const lido = D.lerNecessidade(linhas, {});
+    const comNumero = lido.funcoes.filter((f) => !f.vazia);
+    if (!comNumero.length) return 'sem-numeros';
+    const barras = barrasDe(aba);
+    const casam = barras.filter((b) => comNumero.some((f) => D.casarPadrao(b, f.nome)));
+    return casam.length ? 'distribuida' : 'em-branco';
+  };
+
+  eq(classificar('BASE_A'), 'distribuida', 'a base com barras que casam é dada como distribuída');
+  eq(classificar('BASE_B'), 'distribuida', 'mesmo tendo barras de cargos fora da necessidade');
+  eq(classificar('BASE_C'), 'em-branco', 'a base com necessidade e sem barra é a em branco');
+  eq(classificar('BASE_D'), 'sem-numeros', 'e a base com o bloco vazio não entra na conta');
+
+  /* A proposta de uma base em branco tem de sair sem que ninguém
+     informe horário, e tem de DIZER de onde eles vieram — quem olha
+     precisa saber se está vendo o horário da casa ou um sugerido. */
+  const linhas = [];
+  linhas[0] = []; linhas[0][4] = 'Quantidade por função';
+  Object.entries(FIX.BASE_C.necessidade).forEach(([nome, horas], i) => {
+    linhas[i + 1] = []; linhas[i + 1][4] = nome;
+    horas.forEach((v, h) => { if (v) linhas[i + 1][5 + 6 * h] = v; });
+  });
+  const p = D.propor(linhas, [], {});
+  ok(!p.erro, 'a base em branco é distribuída sem que ninguém informe horário'
+    + (p.erro ? ` · ${p.erro}` : ''));
+  eq(p.ondasDeOnde, 'da necessidade', 'e a proposta diz que os horários saíram da necessidade');
+  ok(p.ondas.length > 0, `com horários concretos (${p.ondas.join(', ')})`);
+  eq(p.total.furos, 0, 'cobrindo a necessidade inteira');
+  ok(p.total.horas > 0 && p.total.pessoas > 0,
+    `e com números de verdade: ${p.total.horas}h / ${p.total.pessoas} pessoas`);
+
+  const comBarras = D.propor(linhas, barrasDe('BASE_A'), {});
+  eq(comBarras.ondasDeOnde, 'do arquivo',
+    'quando há barra, o horário vem dela e não do palpite');
+}
+
+// ════════════════════════════════════════════════════════════════
 sec('11. O que uma onda a mais compraria');
 {
   const porFuncao = Object.entries(FIX.BASE_A.necessidade).map(([nome, horas]) => ({ nome, horas }));
@@ -530,13 +641,151 @@ sec('12. As abas que ainda não têm distribuição nenhuma');
     linhas[i + 1] = []; linhas[i + 1][4] = nome;
     horas.forEach((v, h) => { if (v) linhas[i + 1][5 + 6 * h] = v; });
   });
+  /* Antes, sem barra e sem horário informado, o módulo desistia e pedia
+     os horários. Deixou de desistir de propósito: é justamente a base em
+     branco que ele existe para resolver, e exigir que alguém digite os
+     horários de doze bases devolvia o trabalho a quem veio fugir dele.
+     Agora tira os horários da necessidade e diz que foi isso que fez. */
   const semBarras = D.propor(linhas, [], {});
-  ok(!!semBarras.erro && /entra/i.test(semBarras.erro),
-    'sem barras e sem ondas informadas, o módulo pede os horários em vez de inventar: ' + semBarras.erro);
+  ok(!semBarras.erro, 'sem barras, o módulo resolve sozinho em vez de pedir horário'
+    + (semBarras.erro ? ` · ${semBarras.erro}` : ''));
+  eq(semBarras.ondasDeOnde, 'da necessidade', 'avisando de onde tirou os horários');
+  eq(semBarras.total.furos, 0, 'e cobrindo a necessidade inteira');
 
   const comOndas = D.propor(linhas, [], { ondas: ONDAS_BASE });
+  eq(comOndas.ondasDeOnde, 'informadas',
+    'e quando alguém informa os horários, são os informados que valem');
   ok(!comOndas.erro, 'e com os horários informados, propõe normalmente');
   ok(comOndas.total.horas > 0, `${comOndas.total.horas}h-homem propostas para uma base que não tinha nada`);
+}
+
+// ════════════════════════════════════════════════════════════════
+sec('13. Escrever as barras dentro da planilha');
+{
+  /* A entrega de verdade não é o número na tela: é o arquivo com as
+     barras desenhadas, do jeito que a operação faz à mão. Esta seção
+     cobra a cirurgia no XML. */
+  const X = require(path.join(__dirname, '..', 'js', 'dimensiona-xlsx.js'));
+
+  /* Uma aba de mentira com uma barra pronta, no formato do arquivo
+     real: quantidade, rótulo, e o vão com estilo próprio. */
+  const linhaXml = (r, cels) => `<row r="${r}" spans="1:302">`
+    + cels.map(([col, s, v, t]) => {
+        const e = s ? ` s="${s}"` : '';
+        if (v == null) return `<c r="${col}${r}"${e}/>`;
+        if (t === 's') return `<c r="${col}${r}"${e} t="s"><v>${v}</v></c>`;
+        return `<c r="${col}${r}"${e}><v>${v}</v></c>`;
+      }).join('') + '</row>';
+
+  // BH = coluna 59 (hora 9); 6H ocupa 36 colunas
+  const corpo = [];
+  for (let k = 61; k <= 94; k++) corpo.push([X.letra(k), '324', null]);
+  const abaPronta = '<worksheet><sheetData>'
+    + linhaXml(103, [['BH', '326', '5'], ['BI', '325', '0', 's'], ...corpo])
+    + linhaXml(105, [])
+    + '</sheetData></worksheet>';
+  const textos = ['ASA,6H'];
+
+  const molde = X.lerMolde(abaPronta, textos);
+  ok(!!molde.ASA, 'o molde é aprendido da aba que já tem barra');
+  eq(molde.ASA.sQtd, '326', 'com o estilo da célula da quantidade');
+  eq(molde.ASA.sRotulo, '325', 'o do rótulo');
+  eq(molde.ASA.sCorpo, '324', 'e o do vão, que é o que dá a cor');
+
+  /* A barra é escrita com texto EMBUTIDO, não pela tabela de strings
+     compartilhadas. Cinco dos dezesseis rótulos que o motor produz não
+     existem nessa tabela em arquivo nenhum — "ASA,2H" nunca foi
+     digitado. A primeira versão procurava lá e, não achando, deixava a
+     célula vazia: saía a barra colorida, com a quantidade, e sem dizer
+     de que cargo era. */
+  const barras = [{ ini: 59, fim: 70, qtd: 7, carga: 2, rotulo: 'ASA,2H',
+                    descricao: null, mol: molde.ASA }];
+  const emp = X.empacotar(barras);
+  eq(emp.usadas, 1, 'uma barra ocupa uma linha');
+  eq(emp.barras[0].linha, X.LINHA_PRIMEIRA, 'a primeira linha disponível');
+
+  const escrito = X.escreverAba('<worksheet><sheetData>' + linhaXml(103, []) + '</sheetData></worksheet>',
+                                emp.barras);
+  ok(/ASA,2H/.test(escrito), 'o rótulo aparece no XML mesmo não existindo na tabela de strings');
+  ok(/t="inlineStr"/.test(escrito), 'porque vai como texto embutido');
+  ok(/<c r="BH103"[^>]*s="326"[^>]*><v>7<\/v><\/c>/.test(escrito),
+    'a quantidade entra com o estilo do molde');
+  const vaos = (escrito.match(/s="324"/g) || []).length;
+  ok(vaos >= 9, `o vão da barra recebe o estilo que dá a cor (${vaos} células)`);
+
+  /* Ordem das colunas: fora de ordem, o Excel acusa arquivo corrompido
+     e não abre. É o tipo de erro que só aparece no cliente. */
+  const refs = [...escrito.matchAll(/<c r="([A-Z]+)103"/g)].map((m) => X.numero(m[1]));
+  ok(refs.every((n, i) => i === 0 || n > refs[i - 1]),
+    'as células saem em ordem crescente de coluna · ' + refs.slice(0, 6).join(','));
+
+  /* Empacotamento: barras que não se cruzam dividem linha; as que se
+     cruzam, não. */
+  const duas = X.empacotar([
+    { ini: 59, fim: 70, qtd: 1, carga: 2, rotulo: 'ASA,2H', mol: molde.ASA },
+    { ini: 100, fim: 111, qtd: 1, carga: 2, rotulo: 'ASA,2H', mol: molde.ASA },
+  ]);
+  eq(duas.usadas, 1, 'duas barras em horários distintos cabem na mesma linha');
+  const cruzam = X.empacotar([
+    { ini: 59, fim: 94, qtd: 1, carga: 6, rotulo: 'ASA,6H', mol: molde.ASA },
+    { ini: 65, fim: 100, qtd: 1, carga: 6, rotulo: 'ASA,6H', mol: molde.ASA },
+  ]);
+  eq(cruzam.usadas, 2, 'duas que se sobrepõem vão para linhas diferentes');
+  ok(cruzam.barras[1].linha - cruzam.barras[0].linha === X.PASSO_LINHA,
+    'em linhas alternadas, como no arquivo feito à mão');
+
+  /* A descrição só entra em barra larga: numa de 2H ela empurraria o
+     rótulo para fora e sobrariam duas palavras cortadas. */
+  const comDesc = X.escreverAba('<worksheet><sheetData>' + linhaXml(103, []) + '</sheetData></worksheet>',
+    X.empacotar([{ ini: 59, fim: 94, qtd: 3, carga: 6, rotulo: 'ASA,6H',
+                   descricao: 'TRIAGEM/DESEMBARQUE', mol: molde.ASA }]).barras);
+  ok(/TRIAGEM\/DESEMBARQUE/.test(comDesc), 'barra de 6H leva a descrição');
+  const estreita = X.escreverAba('<worksheet><sheetData>' + linhaXml(103, []) + '</sheetData></worksheet>',
+    X.empacotar([{ ini: 59, fim: 70, qtd: 3, carga: 2, rotulo: 'ASA,2H',
+                   descricao: 'TRIAGEM/DESEMBARQUE', mol: molde.ASA }]).barras);
+  ok(!/TRIAGEM/.test(estreita), 'e a de 2H não, porque não cabe');
+  const tresH = X.escreverAba('<worksheet><sheetData>' + linhaXml(103, []) + '</sheetData></worksheet>',
+    X.empacotar([{ ini: 59, fim: 76, qtd: 3, carga: 3, rotulo: 'ASA,3H',
+                   descricao: 'TRIAGEM/DESEMBARQUE', mol: molde.ASA }]).barras);
+  ok(/TRIAGEM/.test(tresH),
+    'a de 3H leva, que é onde a aba feita à mão começa a mostrar a descrição');
+
+  /* O limite de linhas existe porque logo abaixo da área das barras há
+     um SUM(A102:A176) — escrever além disso entraria noutra conta. */
+  const muitas = [];
+  for (let i = 0; i < 60; i++) muitas.push({ ini: 59, fim: 94, qtd: 1, carga: 6, rotulo: 'ASA,6H', mol: molde.ASA });
+  const cheio = X.empacotar(muitas);
+  ok(cheio.barras.some((b) => b.linha == null),
+    'barras além do espaço disponível ficam sem linha em vez de invadir a área de baixo');
+  ok(cheio.barras.filter((b) => b.linha != null).every((b) => b.linha <= X.LINHA_ULTIMA),
+    'e nenhuma passa da última linha da área');
+
+  /* O nome que vai na barra é o curto, da operação, não o oficial. */
+  eq(D.nomeDaBarra('AUX.RAMPA').funcao, 'ASA', 'AUX.RAMPA é escrito como ASA na barra');
+  eq(D.nomeDaBarra('OP.EQUIPAMENTOS').funcao, 'OPERADOR', 'e OP.EQUIPAMENTOS como OPERADOR');
+  ok(D.nomeDaBarra('AUX.RAMPA TRI-DES').comDescricao,
+    'o cargo de triagem pede descrição na barra');
+  ok(!D.nomeDaBarra('AUX.RAMPA').comDescricao, 'e o de rampa comum não');
+
+  /* Mapear nome de aba para arquivo interno: o nome visível e o nome do
+     XML não têm relação nenhuma, e errar isso faz escrever na aba errada. */
+  const mapa = X.mapaDasAbas(
+    '<workbook><sheets><sheet name="AJU" sheetId="3" r:id="rId9"/>'
+    + '<sheet name="BEL" sheetId="4" r:id="rId4"/></sheets></workbook>',
+    '<Relationships><Relationship Id="rId9" Target="worksheets/sheet3.xml"/>'
+    + '<Relationship Id="rId4" Target="/xl/worksheets/sheet12.xml"/></Relationships>');
+  eq(mapa.AJU, 'xl/worksheets/sheet3.xml', 'a aba AJU é resolvida pelo id de relação, não pela ordem');
+  eq(mapa.BEL, 'xl/worksheets/sheet12.xml', 'e o caminho absoluto é normalizado');
+
+  /* Número que chega como TEXTO do XML tem de ser aceito: foi isso que
+     fez toda aba lida por esse caminho parecer vazia. */
+  const linhasTexto = [];
+  linhasTexto[0] = []; linhasTexto[0][4] = 'Quantidade por função';
+  linhasTexto[1] = []; linhasTexto[1][4] = 'ASG LIMPEZA';
+  linhasTexto[1][5 + 6 * 9] = '4.8000000000000007';
+  const lidoTexto = D.lerNecessidade(linhasTexto, {});
+  eq(lidoTexto.funcoes[0].horas[9], 5, '"4.8" como texto é lido como 5');
+  ok(!lidoTexto.funcoes[0].vazia, 'e a função não é dada como vazia');
 }
 
 // ════════════════════════════════════════════════════════════════

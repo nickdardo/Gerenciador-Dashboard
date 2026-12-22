@@ -101,6 +101,22 @@
     return (daBarra ? daBarra.marca : null) === alvo.especialidade;
   }
 
+  /* O caminho inverso: do nome oficial para o nome que vai NA BARRA.
+
+     A planilha é escrita na língua das barras, não na dos títulos: quem
+     abrir a aba nova tem de ver "ASA,6H" como vê nas que já existem. O
+     primeiro sinônimo da tabela é o nome curto que a operação usa. */
+  function nomeDaBarra(oficial) {
+    const alvo = partirNome(oficial);
+    const achado = SINONIMOS.find((x) => so(x.oficial) === alvo.cargo);
+    const esp = ESPECIALIDADES.find((e) => e.marca === alvo.especialidade);
+    return {
+      funcao: achado ? achado.barras[0] : oficial,
+      comDescricao: !!alvo.especialidade,
+      descricao: esp ? esp.naDescricao.join('/') : null,
+    };
+  }
+
   /* ---------------------------------------------------------------
      LEITURA
      --------------------------------------------------------------- */
@@ -152,8 +168,15 @@
       const horas = new Array(HORAS).fill(0);
       let algum = false;
       for (let h = 0; h < HORAS; h++) {
-        const v = linha[colunaZero + 6 * h];
-        if (typeof v === 'number' && isFinite(v) && v > 0) {
+        /* O valor pode chegar como número, quando vem de uma biblioteca
+           de planilha, ou como TEXTO, quando vem direto do XML do
+           arquivo — lá "4.8" é string. Recusar a string fazia toda aba
+           lida pelo caminho do XML parecer vazia, e o motor respondia
+           "bloco sem números" numa planilha cheia deles. */
+        const bruto = linha[colunaZero + 6 * h];
+        const v = typeof bruto === 'number' ? bruto
+                : (typeof bruto === 'string' && bruto.trim() !== '' ? Number(bruto) : NaN);
+        if (isFinite(v) && v > 0) {
           horas[h] = inteiro(v);
           if (horas[h] > 0) algum = true;
         }
@@ -377,6 +400,80 @@
   }
 
   /* ---------------------------------------------------------------
+     ONDAS TIRADAS DA PRÓPRIA NECESSIDADE
+     --------------------------------------------------------------- */
+
+  /* Uma base em branco não tem barra nenhuma, então não há horário de
+     entrada para ler. Ele sai da necessidade.
+
+     A curva desenha blocos: horas seguidas com gente pedida, separadas
+     por horas vazias. O começo de cada bloco é uma entrada natural — é
+     quando a operação precisa de alguém novo. E dentro de um bloco mais
+     longo que a maior carga entram ondas a cada 6 horas, senão não há
+     turno que alcance o fim dele: sem isso, três das bases do arquivo
+     ficavam impossíveis de cobrir. */
+  function ondasBrutas(necessidade) {
+    const tem = necessidade.map((v) => v > 0);
+    if (!tem.some(Boolean)) return [];
+    if (tem.every(Boolean)) {
+      const todas = [];
+      for (let h = 0; h < HORAS; h += MAIOR) todas.push(h);
+      return todas;
+    }
+    const out = new Set();
+    for (let h = 0; h < HORAS; h++) {
+      if (!tem[h] || tem[(h - 1 + HORAS) % HORAS]) continue;
+      let n = 0;
+      while (n < HORAS && tem[(h + n) % HORAS]) n++;
+      for (let k = 0; k < n; k += MAIOR) out.add((h + k) % HORAS);
+    }
+    return [...out].sort((a, b) => a - b);
+  }
+
+  /* Dos blocos saem ondas demais: cinco onde a operação usa três, e
+     ondas coladas só produzem turnos de 2H — muita gente para poucas
+     horas. Então tira-se uma de cada vez, sempre a que deixa a escala
+     com menos gente, enquanto a cobertura inteira continuar de pé.
+
+     Rodando isso na base que já tinha distribuição feita à mão, ele
+     chegou sozinho nos mesmos três horários que a operação usa, com as
+     mesmas 98 pessoas — e com 406 horas-homem contra as 464 do plano
+     manual. É a melhor evidência que tenho de que a regra faz sentido
+     operacional, e não só aritmético. */
+  function ondasSugeridas(porFuncao) {
+    const comDemanda = (porFuncao || []).filter((f) => f.horas.some((v) => v > 0));
+    if (!comDemanda.length) return [];
+    const brutas = new Set();
+    for (const f of comDemanda) for (const h of ondasBrutas(f.horas)) brutas.add(h);
+    let atual = [...brutas].sort((a, b) => a - b);
+
+    const conta = (ondas) => {
+      let horas = 0, pessoas = 0, furos = 0;
+      for (const f of comDemanda) {
+        const r = otimizar(f.horas, ondas);
+        horas += r.horas; pessoas += r.pessoas; furos += r.furos.length;
+      }
+      return { horas, pessoas, furos };
+    };
+
+    while (atual.length > 1) {
+      let melhor = null;
+      for (const h of atual) {
+        const cand = atual.filter((x) => x !== h);
+        const r = conta(cand);
+        if (r.furos) continue;
+        if (!melhor || r.pessoas < melhor.pessoas
+            || (r.pessoas === melhor.pessoas && r.horas < melhor.horas)) {
+          melhor = { pessoas: r.pessoas, horas: r.horas, ondas: cand };
+        }
+      }
+      if (!melhor) break;
+      atual = melhor.ondas;
+    }
+    return atual;
+  }
+
+  /* ---------------------------------------------------------------
      A PROPOSTA INTEIRA
      --------------------------------------------------------------- */
 
@@ -394,10 +491,16 @@
       return { erro: 'O bloco "Quantidade por função" está sem números nesta aba.' };
     }
 
-    const ondas = (o.ondas && o.ondas.length) ? o.ondas.slice().sort((a, b) => a - b)
-                : ondasDasBarras(barras);
+    /* De onde vêm os horários de entrada, em ordem de preferência:
+       os que o chamador mandou, os que já estão nas barras da aba, e —
+       para a base em branco, que não tem nem um nem outro — os que a
+       própria necessidade indica. */
+    let ondas = (o.ondas && o.ondas.length) ? o.ondas.slice().sort((a, b) => a - b)
+              : ondasDasBarras(barras);
+    let ondasDeOnde = ondas.length ? (o.ondas ? 'informadas' : 'do arquivo') : 'da necessidade';
+    if (!ondas.length) ondas = ondasSugeridas(comNecessidade);
     if (!ondas.length) {
-      return { erro: 'Esta aba não tem nenhuma barra de distribuição, então não sei a que horas a sua gente entra. Informe os horários de entrada.' };
+      return { erro: 'Esta aba não tem barras nem necessidade suficiente para eu sugerir horários de entrada.' };
     }
 
     const casar = o.casar || ((b, nome) => casarPadrao(b, nome, o.sinonimos));
@@ -447,7 +550,7 @@
     }
 
     return {
-      ondas, linhas: linhasProposta,
+      ondas, ondasDeOnde, linhas: linhasProposta,
       total: { horas, pessoas, furos },
       totalAtual,
       exato: !temEncavalamento(ondas),
@@ -494,7 +597,7 @@
 
   const api = {
     CARGAS, HORAS, SINONIMOS, ESPECIALIDADES,
-    casarPadrao, partirNome, varrer,
+    casarPadrao, partirNome, nomeDaBarra, varrer, ondasBrutas, ondasSugeridas,
     lerNecessidade, acharAncora, inteiro,
     planoDaOnda, otimizar, temEncavalamento, horasForaDeAlcance,
     ondasDasBarras, ondaExtra, propor, coberturaAtual, marcarFuros,

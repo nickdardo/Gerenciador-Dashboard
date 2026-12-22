@@ -48,6 +48,11 @@ function pageGerador(el) {
 
       <!-- CENTER: Stats + filters + table -->
       <div class="gen3-center">
+        <!-- Card isolado: aparece ao subir o arquivo, antes de gerar
+             escala, e trata de uma coisa só — distribuir as bases que
+             estão em branco no dimensionamento. -->
+        <div id="gen-bases" class="gen3-bases" style="display:none"></div>
+
         <div class="gen3-empty" id="gen-empty">
           <i class="ti ti-table" style="font-size:28px;opacity:.2" aria-hidden="true"></i>
           <span>O resultado aparece aqui após gerar</span>
@@ -145,6 +150,18 @@ function genLoadFile(file) {
     gBase   = genDetectBase(wb);
     gSheets = wb.SheetNames;
     genUpdateInfo();
+    /* As linhas cruas ficam guardadas aqui também, e não só na geração:
+       o card das bases trabalha assim que o arquivo sobe, sem esperar o
+       "Gerar escala". Era isso que faltava — quem subia o arquivo não
+       via nada acontecer. */
+    gLinhasPorAba = {};
+    for (const nome of wb.SheetNames) {
+      try {
+        gLinhasPorAba[nome] = XLSX.utils.sheet_to_json(wb.Sheets[nome], { header: 1, defval: null });
+      } catch (_) { /* aba ilegível não derruba o resto */ }
+    }
+    try { gBarrasPorAba = genBarrasPorAba(wb); } catch (_) { gBarrasPorAba = {}; }
+    genVarrerBases();
   });
 }
 
@@ -607,6 +624,317 @@ function pageComparador(el) {
    entrada que a operação já usa: 464 horas-homem por dia viraram 406,
    com a mesma gente, cobrindo uma faixa da madrugada que a distribuição
    à mão deixava sem ninguém. */
+
+/* ══════════════════════════════════════════════════════════════════
+   O CARD DAS BASES
+   ══════════════════════════════════════════════════════════════════
+
+   O dimensionamento vem com uma aba por base. Cada uma traz, no bloco
+   "Quantidade por função", quantos de cada cargo cada hora do dia pede
+   — e, abaixo, as barras de distribuição, montadas à mão. No arquivo
+   real quase todas as abas têm a necessidade preenchida e NENHUMA
+   barra: o trabalho de distribuir ainda não foi feito ali.
+
+   Este card varre as abas assim que o arquivo sobe, mostra quais estão
+   em branco, e distribui as funções e as cargas de cada uma. Para a
+   base em branco não há horário de entrada para ler, então ele sai da
+   própria necessidade: o começo de cada bloco de horas com gente
+   pedida, enxugado enquanto a cobertura aguentar.
+
+   Nada é escrito no arquivo. */
+
+let gBarrasPorAba = {};
+
+/* As barras de cada aba, lidas como genParse lê — par número + rótulo
+   "FUNÇÃO,6H" —, mas aba por aba, porque o card compara base a base. */
+function genBarrasPorAba(wb) {
+  const porAba = {};
+  for (const nome of wb.SheetNames) {
+    const linhas = gLinhasPorAba[nome];
+    if (!linhas) continue;
+    const achadas = [];
+    const rotulo = /^[A-ZÁÉÍÓÚÂÊÔÃÕÇ][^,]*,\s*\d+\s*[Hh]$/;
+    for (let r = 0; r < linhas.length; r++) {
+      const linha = linhas[r] || [];
+      for (let c = 5; c < linha.length - 1; c++) {
+        const q = linha[c], lab = linha[c + 1];
+        if (typeof q !== 'number' || !(q > 0)) continue;
+        if (typeof lab !== 'string' || !rotulo.test(lab.trim())) continue;
+        let desc = '';
+        for (let k = c + 2; k < Math.min(c + 40, linha.length); k++) {
+          const v = linha[k];
+          if (typeof v === 'string' && v.trim() && !rotulo.test(v.trim())) { desc = v.trim(); break; }
+          if (typeof v === 'number' && v) break;
+        }
+        const corte = lab.lastIndexOf(',');
+        achadas.push({
+          minuto: (c - 5) * 10, qtd: Math.round(q),
+          funcao: lab.slice(0, corte).trim(),
+          ch: parseInt(String(lab.slice(corte + 1)).replace(/\D/g, ''), 10) || 0,
+          desc,
+        });
+      }
+    }
+    porAba[nome] = achadas.filter((b) => b.ch > 0);
+  }
+  return porAba;
+}
+
+/* Monta as linhas no formato que o módulo lê, a partir das linhas
+   cruas de uma aba. */
+function genNecessidadeDaAba(aba) {
+  const D = (typeof Dimensiona !== 'undefined') ? Dimensiona : null;
+  const linhas = (gLinhasPorAba || {})[aba];
+  if (!D || !linhas) return null;
+  return D.lerNecessidade(linhas, {});
+}
+
+function genVarrerBases() {
+  const alvo = document.getElementById('gen-bases');
+  if (!alvo) return;
+  const D = (typeof Dimensiona !== 'undefined') ? Dimensiona : null;
+  if (!D) { alvo.style.display = 'none'; return; }
+
+  const bases = [];
+  for (const aba of Object.keys(gLinhasPorAba || {})) {
+    const lido = genNecessidadeDaAba(aba);
+    if (!lido) continue;
+    const comNumero = lido.funcoes.filter((f) => !f.vazia);
+    if (!comNumero.length) { bases.push({ aba, estado: 'sem-numeros' }); continue; }
+    const barras = (gBarrasPorAba || {})[aba] || [];
+    const casam = barras.filter((b) => comNumero.some((f) => D.casarPadrao(b, f.nome)));
+    bases.push({
+      aba, estado: casam.length ? 'distribuida' : 'em-branco',
+      funcoes: comNumero, barras, casam,
+    });
+  }
+
+  const úteis = bases.filter((b) => b.estado !== 'sem-numeros');
+  if (!úteis.length) { alvo.style.display = 'none'; return; }
+  const brancas = úteis.filter((b) => b.estado === 'em-branco');
+  gBasesLidas = bases;
+
+  alvo.style.display = 'block';
+  alvo.innerHTML = `
+    <div class="gen3-bases-cab">
+      <div>
+        <div class="gen3-rp-label">Distribuição das bases</div>
+        <div class="gen3-bases-sub">
+          ${úteis.length} aba(s) com necessidade preenchida ·
+          <b>${brancas.length} sem distribuição</b>
+          ${bases.length - úteis.length ? ` · ${bases.length - úteis.length} sem números` : ''}
+        </div>
+      </div>
+      <button class="gen3-act gen3-act-p" onclick="genDistribuirBases()"
+        ${brancas.length ? '' : 'disabled'}>
+        Ver proposta ${brancas.length ? `das ${brancas.length} em branco` : '(nenhuma em branco)'}
+      </button>
+      <button class="gen3-act gen3-act-p" id="gen-baixar-dist" onclick="genBaixarDistribuido()"
+        ${brancas.length ? '' : 'disabled'}>
+        Gravar no arquivo e baixar
+      </button>
+    </div>
+    <div class="gen3-bases-lista">
+      ${úteis.map((b) => `<span class="gen3-base-chip ${b.estado}">
+         ${genEsc(b.aba)}<small>${b.estado === 'em-branco' ? 'em branco' : b.casam.length + ' barras'}</small></span>`).join('')}
+    </div>
+    <div id="gen-bases-res"></div>`;
+}
+
+let gBasesLidas = [];
+
+function genDistribuirBases() {
+  const D = (typeof Dimensiona !== 'undefined') ? Dimensiona : null;
+  const res = document.getElementById('gen-bases-res');
+  if (!D || !res) return;
+  const brancas = gBasesLidas.filter((b) => b.estado === 'em-branco');
+  if (!brancas.length) return;
+
+  const hh = (h) => String(h).padStart(2, '0') + 'h';
+  const blocos = brancas.map((b) => {
+    const linhas = (gLinhasPorAba || {})[b.aba];
+    const p = D.propor(linhas, [], {});
+    if (p.erro) {
+      return `<div class="gen3-base-bloco"><b>${genEsc(b.aba)}</b> — ${genEsc(p.erro)}</div>`;
+    }
+    const corpo = p.linhas.map((l) => `<tr>
+        <td>${genEsc(l.funcao)}</td>
+        <td class="r">${l.proposta.horas} h</td>
+        <td class="r">${l.proposta.pessoas}</td>
+        <td><small>${genEsc(l.proposta.turnos.map((t) => `${t.qtd}×${t.carga}H ${hh(t.inicio)}`).join(' · '))}</small></td>
+      </tr>`).join('');
+    return `<div class="gen3-base-bloco">
+      <div class="gen3-base-tit"><b>${genEsc(b.aba)}</b>
+        <span>${p.total.horas} h-homem/dia · ${p.total.pessoas} pessoas ·
+          entradas às ${p.ondas.map(hh).join(', ')}
+          <small>(${p.ondasDeOnde === 'da necessidade' ? 'horários tirados da própria necessidade' : 'horários do arquivo'})</small></span>
+      </div>
+      <table class="gen3-table gen3-prop-tab">
+        <thead><tr><th>Função</th><th class="r">Horas</th><th class="r">Pessoas</th><th>Turnos</th></tr></thead>
+        <tbody>${corpo}</tbody>
+      </table>
+      ${p.total.furos ? `<p class="gen3-nota gen3-furo">${p.total.furos} hora(s) sem cobertura — a necessidade pede gente onde nenhuma onda alcança.</p>` : ''}
+    </div>`;
+  }).join('');
+
+  res.innerHTML = `<div class="gen3-bases-res">${blocos}
+    <p class="gen3-nota">O arquivo não foi alterado — isto é proposta de tela, calculada sobre a cópia em memória.</p></div>`;
+}
+
+/* GRAVAR A DISTRIBUIÇÃO DENTRO DA PLANILHA E BAIXAR
+
+   O que o usuário quer no fim não é a proposta na tela: é o arquivo
+   pronto, com as barras desenhadas nas abas das bases em branco, do
+   jeito que a operação faz à mão — quantidade, rótulo, cor cobrindo o
+   vão do turno e a descrição no meio quando o cargo é de triagem.
+
+   O arquivo dele no disco não é tocado. O que sai é um arquivo novo:
+   as 239 peças internas voltam byte a byte como estavam, e só o XML
+   das abas distribuídas é trocado. Fórmulas, gráficos, formatação
+   condicional e tabelas ficam onde estavam. */
+async function genBaixarDistribuido() {
+  const D = (typeof Dimensiona !== 'undefined') ? Dimensiona : null;
+  const X = (typeof DimensionaXlsx !== 'undefined') ? DimensionaXlsx : null;
+  const Z = (typeof FolgaEngine !== 'undefined') ? FolgaEngine : null;
+  if (!D || !X || !Z) { genSetStatus('Módulos de gravação não carregados.', 'err'); return; }
+  if (!gFile) { genSetStatus('Suba o dimensionamento primeiro.', 'err'); return; }
+
+  const botao = document.getElementById('gen-baixar-dist');
+  const antes = botao ? botao.textContent : '';
+  if (botao) { botao.disabled = true; botao.textContent = 'Gravando…'; }
+
+  try {
+    const bytes = new Uint8Array(await gFile.arrayBuffer());
+    const entradas = Z.readZip(bytes);
+    const dec = new TextDecoder();
+    const achar = (n) => entradas.find((e) => e.name === n);
+    const texto = async (n) => { const e = achar(n); return e ? dec.decode(await Z.entryBytes(e)) : ''; };
+
+    const textos = X.lerTextos(await texto('xl/sharedStrings.xml'));
+    const mapa = X.mapaDasAbas(await texto('xl/workbook.xml'), await texto('xl/_rels/workbook.xml.rels'));
+
+    /* O molde sai da aba que JÁ tem barras. Sem nenhuma, não há de onde
+       aprender a cor e o estilo, e inventar os dois daria uma planilha
+       que não se parece com as outras. */
+    /* Só abas de base: o arquivo tem capa, resumo e auxiliares, e
+       nenhuma delas tem bloco de necessidade para distribuir. */
+    const ehBase = (nome) => /^[A-Z]{3}$/.test(nome);
+
+    let molde = null, abaMolde = null;
+    for (const aba of Object.keys(mapa)) {
+      if (!ehBase(aba)) continue;
+      const m = X.lerMolde(await texto(mapa[aba]), textos);
+      if (Object.keys(m).length) { molde = m; abaMolde = aba; break; }
+    }
+    if (!molde) {
+      genSetStatus('Nenhuma aba deste arquivo tem barras para eu aprender as cores e o formato.', 'err');
+      return;
+    }
+
+    const alterados = new Map();
+    const feitas = [];
+    const puladas = [];
+    for (const aba of Object.keys(mapa)) {
+      if (!ehBase(aba)) continue;
+      const xml = await texto(mapa[aba]);
+      if (!xml) continue;
+      if (Object.keys(X.lerMolde(xml, textos)).length) continue;   // já tem barras
+
+      const linhas = [];
+      for (let r = 88; r <= 120; r++) {
+        const cels = X.celulasDaLinha(xml, r, textos);
+        const arr = [];
+        for (const col of Object.keys(cels)) arr[X.numero(col)] = cels[col].v;
+        linhas[r] = arr;
+      }
+
+      /* Uma base sem números no bloco não é uma base para distribuir: é
+         uma base que ainda não foi dimensionada. Escrever zero barras
+         nela seria dizer que está pronta. */
+      const lido = D.lerNecessidade(linhas, {});
+      if (!lido || !lido.funcoes.some((f) => !f.vazia)) {
+        puladas.push({ aba, porque: 'o bloco de necessidade está vazio' });
+        continue;
+      }
+      const p = D.propor(linhas, [], {});
+      if (p.erro) { puladas.push({ aba, porque: p.erro }); continue; }
+
+      /* Cargo que não casa com nenhuma barra conhecida fica de fora, e
+         isso precisa aparecer: a base sairia com gente de menos e sem
+         nada na tela explicando por quê. */
+      const semMolde = [];
+      const barras = X.barrasDoPlano(p, molde, (nome) => {
+        const alvo = D.nomeDaBarra(nome);
+        if (!X.moldeDe(molde, alvo.funcao, alvo.comDescricao)) {
+          if (!semMolde.includes(nome)) semMolde.push(nome);
+        }
+        return alvo;
+      });
+      if (!barras.length) {
+        puladas.push({ aba, porque: 'nenhum cargo casou com as barras do modelo' });
+        continue;
+      }
+      const emp = X.empacotar(barras);
+      alterados.set(mapa[aba], X.escreverAba(xml, emp.barras));
+      feitas.push({ aba, barras: barras.length, linhas: emp.usadas,
+        horas: p.total.horas, pessoas: p.total.pessoas, ondas: p.ondas,
+        semMolde,
+        semLinha: emp.barras.filter((b) => b.linha == null).length });
+    }
+
+    if (!feitas.length) { genSetStatus('Não achei base em branco para distribuir.', 'err'); return; }
+
+    const enc = new TextEncoder();
+    const saida = [];
+    for (const e of entradas) {
+      saida.push({ name: e.name,
+        data: alterados.has(e.name) ? enc.encode(alterados.get(e.name)) : await Z.entryBytes(e) });
+    }
+    const zip = await Z.writeZip(saida);
+    const blob = (zip instanceof Blob) ? zip
+      : new Blob([zip], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+    const nome = String(gFile.name || 'Dimensionamento.xlsx').replace(/\.xlsx$/i, '') + ' - DISTRIBUIDO.xlsx';
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = nome; document.body.appendChild(a); a.click();
+    a.remove(); setTimeout(() => URL.revokeObjectURL(url), 4000);
+
+    const sobrou = feitas.reduce((n, f) => n + f.semLinha, 0);
+    genSetStatus(`${feitas.length} base(s) distribuída(s) e gravada(s) em ${nome}`
+      + ` · formato aprendido da aba ${abaMolde}`
+      + (sobrou ? ` · ${sobrou} barra(s) não couberam nas linhas disponíveis` : ''), sobrou ? 'warn' : 'ok');
+    genMostrarGravadas(feitas, puladas, abaMolde, nome);
+  } catch (err) {
+    genSetStatus('Não consegui gravar: ' + (err && err.message ? err.message : err), 'err');
+  } finally {
+    if (botao) { botao.disabled = false; botao.textContent = antes; }
+  }
+}
+
+function genMostrarGravadas(feitas, puladas, abaMolde, nome) {
+  const res = document.getElementById('gen-bases-res');
+  if (!res) return;
+  const hh = (h) => String(h).padStart(2, '0') + 'h';
+  res.innerHTML = `<div class="gen3-bases-res">
+    <p class="gen3-nota"><b>${genEsc(nome)}</b> — cores e estilos copiados da aba
+      ${genEsc(abaMolde)}. O seu arquivo original não foi alterado.</p>
+    <table class="gen3-table gen3-prop-tab">
+      <thead><tr><th>Base</th><th class="r">Horas</th><th class="r">Pessoas</th>
+        <th class="r">Barras</th><th>Entradas</th></tr></thead>
+      <tbody>${feitas.map((f) => `<tr>
+        <td><b>${genEsc(f.aba)}</b></td>
+        <td class="r">${f.horas} h</td><td class="r">${f.pessoas}</td>
+        <td class="r">${f.barras} em ${f.linhas} linha(s)</td>
+        <td><small>${f.ondas.map(hh).join(', ')}</small>${
+          f.semLinha ? ` <span class="gen3-furo">${f.semLinha} sem linha</span>` : ''}</td>
+      </tr>`).join('')}</tbody>
+    </table>${(puladas && puladas.length) ? `<p class="gen3-nota">
+      Não distribuí: ${puladas.map((x) => `<b>${genEsc(x.aba)}</b> (${genEsc(x.porque)})`).join(' · ')}</p>` : ''}
+    ${feitas.some((f) => f.semMolde && f.semMolde.length) ? `<p class="gen3-nota">
+      <span class="gen3-furo">Cargos sem barra equivalente no modelo, deixados de fora:</span>
+      ${genEsc([...new Set(feitas.flatMap((f) => f.semMolde || []))].join(', '))}</p>` : ''}
+    </div>`;
+}
 
 /* A amarração de nomes mora no módulo, não aqui.
 

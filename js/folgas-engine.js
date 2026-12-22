@@ -2064,6 +2064,11 @@
   const api = { loadWorkbook, buildModel, generate, validate, groupTSV, buildXlsx, defaultSettings, kind, quebraSequencia, eff, colName, DOW, MESES,
     loadCursos, indexarCursos, aplicarCursos, limparCursos, matNum, dataCurso, patchWorkbook,
     REGIMES, REGIME_PADRAO, regimeDe, requirement, serialToDate, marcarRepetidos, chaveNome,
-    aplicarAniversarios, diaMes, acharColunaAniversario, finalizarXlsx };
+    aplicarAniversarios, diaMes, acharColunaAniversario, finalizarXlsx,
+    /* O leitor e o escritor de zip saem daqui porque o otimizador de
+       distribuição precisa fazer cirurgia no mesmo tipo de arquivo, e
+       duplicar uma implementação de zip é a melhor forma de ter duas
+       com bugs diferentes. */
+    readZip, entryBytes, writeZip };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.FolgaEngine = api;
 })(typeof window !== 'undefined' ? window : globalThis);
