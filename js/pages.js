@@ -820,7 +820,8 @@ async function genBaixarDistribuido() {
        nenhuma delas tem bloco de necessidade para distribuir. */
     const ehBase = (nome) => /^[A-Z]{3}$/.test(nome);
 
-    let molde = null, abaMolde = null;
+    let molde = null;
+    let abaMolde = null;
     for (const aba of Object.keys(mapa)) {
       if (!ehBase(aba)) continue;
       const m = X.lerMolde(await texto(mapa[aba]), textos);
@@ -831,7 +832,15 @@ async function genBaixarDistribuido() {
       return;
     }
 
+    /* O fio branco que separa um turno do outro. Pode acrescentar
+       estilos ao arquivo, por isso o styles.xml entra na lista de
+       alterados — é a única peça fora das abas que este caminho toca. */
+    const xmlEstilos = await texto('xl/styles.xml');
+    const sep = X.separarBarras(xmlEstilos, molde);
+    molde = sep.molde;
+
     const alterados = new Map();
+    if (sep.criados) alterados.set('xl/styles.xml', sep.xml);
     const feitas = [];
     const puladas = [];
     for (const aba of Object.keys(mapa)) {

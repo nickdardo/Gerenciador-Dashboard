@@ -983,6 +983,67 @@ sec('14. As regras da operação no desenho da planilha');
     eq(celulasSoltas(saida), 0, `linha ${nome}: nenhuma célula fora de um <row>`);
   }
 
+  /* ---- O fio branco entre dois turnos ------------------------ */
+
+  /* Dois turnos seguidos da mesma função se encostam na linha, e sem
+     nada entre eles a planilha vira uma faixa de cor contínua. A aba
+     feita à mão abre o fio com uma borda esquerda fina e branca na
+     célula da quantidade — mas só em duas das quatro funções. */
+  const ESTILOS = '<styleSheet>'
+    + '<borders count="2"><border><left/><right/><top/><bottom/></border>'
+    + '<border><left style="thin"><color theme="0"/></left><right/><top/><bottom/></border></borders>'
+    + '<cellXfs count="4">'
+    + '<xf numFmtId="0" fontId="5" fillId="1" borderId="0" xfId="0"/>'      // 0 · sem fio
+    + '<xf numFmtId="1" fontId="5" fillId="2" borderId="1" xfId="0" applyBorder="1"/>'  // 1 · com fio
+    + '<xf numFmtId="0" fontId="5" fillId="1" borderId="0" xfId="0"/>'      // 2
+    + '<xf numFmtId="0" fontId="5" fillId="3" borderId="0" xfId="0"/>'      // 3 · sem fio
+    + '</cellXfs></styleSheet>';
+  const moldeMisto = {
+    ASA: { sQtd: '0', sRotulo: '9', sCorpo: '9' },            // sem borda
+    'AUX. LIDER': { sQtd: '1', sRotulo: '8', sCorpo: '8' },   // já tem borda
+  };
+  const sep = X.separarBarras(ESTILOS, moldeMisto);
+  eq(sep.molde['AUX. LIDER'].sQtd, '1', 'quem já tinha o fio continua com o estilo de sempre');
+  ok(sep.molde.ASA.sQtd !== '0', 'quem não tinha ganha um estilo novo · ' + sep.molde.ASA.sQtd);
+  eq(sep.criados, 1, 'e só um estilo é criado');
+  eq(sep.molde.ASA.sRotulo, '9', 'o rótulo não é mexido');
+  eq(sep.molde.ASA.sCorpo, '9', 'nem o corpo, que é o que dá a cor da barra');
+
+  const novo = [...sep.xml.matchAll(/<xf\b[^>]*\/>/g)].map((m) => m[0])[Number(sep.molde.ASA.sQtd)];
+  ok(/borderId="1"/.test(novo), 'o estilo novo usa a MESMA borda que já existia no arquivo');
+  ok(/fillId="1"/.test(novo), 'mantendo a cor da função · ' + novo);
+  ok(/applyBorder="1"/.test(novo), 'e pedindo ao Excel que aplique a borda');
+
+  const conta = Number((sep.xml.match(/<cellXfs count="(\d+)"/) || [])[1]);
+  const quantos = [...sep.xml.slice(sep.xml.indexOf('<cellXfs'), sep.xml.indexOf('</cellXfs>'))
+    .matchAll(/<xf\b/g)].length;
+  eq(conta, quantos, 'a conta declarada em cellXfs bate com os estilos de verdade');
+
+  /* Duas funções sem fio e com a mesma cor não podem gerar dois estilos
+     iguais: o arquivo engorda à toa e o Excel passa a ter duplicata. */
+  const doisIguais = X.separarBarras(ESTILOS, {
+    ASA: { sQtd: '0', sRotulo: '9', sCorpo: '9' },
+    'ASG LIMPEZA': { sQtd: '2', sRotulo: '9', sCorpo: '9' },
+    'AUX. LIDER': { sQtd: '1', sRotulo: '8', sCorpo: '8' },
+  });
+  eq(doisIguais.criados, 1, 'dois estilos idênticos viram um só');
+  eq(doisIguais.molde.ASA.sQtd, doisIguais.molde['ASG LIMPEZA'].sQtd,
+    'e as duas funções apontam para ele');
+
+  /* Sem nenhuma função com o fio, não há de onde aprender a borda — e
+     inventar uma seria desenhar na planilha do usuário. */
+  const semFio = X.separarBarras(ESTILOS, { ASA: { sQtd: '0', sRotulo: '9', sCorpo: '9' } });
+  eq(semFio.criados, 0, 'sem referência de borda no arquivo, nada é criado');
+  eq(semFio.xml, ESTILOS, 'e o styles.xml volta intacto');
+
+  /* Se a conta declarada não bater com os estilos lidos, alguma forma
+     de <xf> escapou do regex — e somar no fim poria o estilo novo num
+     índice errado, repintando célula alheia. Melhor não mexer. */
+  const mentindo = ESTILOS.replace('<cellXfs count="4">', '<cellXfs count="9">');
+  const recusa = X.separarBarras(mentindo, moldeMisto);
+  eq(recusa.criados, 0, 'com a conta de estilos inconsistente, o módulo não mexe em nada');
+  eq(recusa.molde.ASA.sQtd, '0', 'e devolve o molde como estava');
+
   /* Barras que não se cruzam continuam dividindo a linha, mesmo em
      ondas diferentes — é assim que o AJU põe 09h, 16h e 23h na mesma. */
   const tresOndas = X.empacotar([

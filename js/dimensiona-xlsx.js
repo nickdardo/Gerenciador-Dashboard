@@ -155,6 +155,96 @@
   }
 
   /* ---------------------------------------------------------------
+     O FIO BRANCO ENTRE DOIS TURNOS
+     --------------------------------------------------------------- */
+
+  /* Dois turnos seguidos da mesma função dividem a linha e se encostam:
+     um acaba às 10h e o outro começa às 10h. Sem nada entre eles, a
+     planilha mostra uma faixa de cor contínua e some a troca de turno —
+     que é justamente o que se quer enxergar.
+
+     A planilha feita à mão resolve isso com uma borda esquerda fina e
+     branca na célula da quantidade, que abre o fio no começo de cada
+     barra. Só que ela está aplicada em duas das quatro funções: o
+     AUX. LIDER e o OPERADOR têm, o ASG LIMPEZA e o ASA não. O painel
+     copiava isso fielmente, inconsistência inclusive.
+
+     A borda não é inventada: ela já existe no arquivo, e é lida de quem
+     já a usa. O que se cria é só o estilo que combina a cor de uma
+     função com a borda da outra — clone do estilo da quantidade com o
+     borderId trocado, para que fonte, alinhamento e formato de número
+     continuem exatamente os mesmos. */
+  function lerXfs(xmlEstilos) {
+    const i = xmlEstilos.indexOf('<cellXfs');
+    const j = xmlEstilos.indexOf('</cellXfs>');
+    if (i < 0 || j < 0) return null;
+    const bloco = xmlEstilos.slice(i, j);
+    const abre = bloco.slice(0, bloco.indexOf('>') + 1);
+    const corpo = bloco.slice(abre.length);
+    const lista = [...corpo.matchAll(/<xf\b[^>]*?(?:\/>|>[\s\S]*?<\/xf>)/g)].map((m) => m[0]);
+    const diz = Number((abre.match(/count="(\d+)"/) || [])[1]);
+    /* Se a conta declarada não bate com o que foi lido, alguma forma de
+       <xf> escapou do regex — e aí somar estilo no fim colocaria o novo
+       num índice errado, repintando células alheias. Melhor não mexer. */
+    if (!diz || diz !== lista.length) return null;
+    return { i, j, abre, corpo, lista };
+  }
+
+  function bordasDoArquivo(xmlEstilos) {
+    const i = xmlEstilos.indexOf('<borders');
+    const j = xmlEstilos.indexOf('</borders>');
+    if (i < 0 || j < 0) return [];
+    return [...xmlEstilos.slice(i, j).matchAll(/<border\b[^>]*?(?:\/>|>[\s\S]*?<\/border>)/g)]
+      .map((m) => m[0]);
+  }
+
+  function separarBarras(xmlEstilos, molde) {
+    const xfs = lerXfs(xmlEstilos);
+    if (!xfs) return { xml: xmlEstilos, molde, criados: 0 };
+    const bordas = bordasDoArquivo(xmlEstilos);
+    const bordaDe = (idx) => (String(xfs.lista[Number(idx)] || '').match(/borderId="(\d+)"/) || [])[1];
+    const temFio = (idx) => {
+      const b = bordaDe(idx);
+      return b != null && bordas[Number(b)] && /<left[^>]*style="/.test(bordas[Number(b)]);
+    };
+
+    let fio = null;
+    for (const k of Object.keys(molde)) if (temFio(molde[k].sQtd)) { fio = bordaDe(molde[k].sQtd); break; }
+    if (fio == null) return { xml: xmlEstilos, molde, criados: 0 };
+
+    const novos = [];
+    const saida = {};
+    for (const k of Object.keys(molde)) {
+      const m = molde[k];
+      if (temFio(m.sQtd)) { saida[k] = m; continue; }
+      const base = xfs.lista[Number(m.sQtd)];
+      if (!base) { saida[k] = m; continue; }
+      let clone = base.replace(/borderId="\d+"/, 'borderId="' + fio + '"');
+      if (!/applyBorder="1"/.test(clone)) clone = clone.replace('<xf ', '<xf applyBorder="1" ');
+      /* O reaproveitamento tem de olhar também os que acabaram de ser
+         criados nesta mesma passada, e não só os que já estavam no
+         arquivo: ASA e ASA com triagem partem do MESMO estilo de
+         quantidade, então geram clones idênticos. Comparando só com a
+         lista original, saíam dois estilos iguais — o arquivo engorda e
+         o Excel fica com duplicata sem motivo. */
+      let idx = xfs.lista.indexOf(clone);
+      if (idx < 0) {
+        const jaCriado = novos.indexOf(clone);
+        idx = (jaCriado >= 0)
+          ? xfs.lista.length + jaCriado
+          : xfs.lista.length + novos.push(clone) - 1;
+      }
+      saida[k] = Object.assign({}, m, { sQtd: String(idx) });
+    }
+    if (!novos.length) return { xml: xmlEstilos, molde: saida, criados: 0 };
+
+    const abre = xfs.abre.replace(/count="\d+"/, 'count="' + (xfs.lista.length + novos.length) + '"');
+    const xml = xmlEstilos.slice(0, xfs.i) + abre + xfs.corpo + novos.join('')
+              + xmlEstilos.slice(xfs.j);
+    return { xml, molde: saida, criados: novos.length };
+  }
+
+  /* ---------------------------------------------------------------
      AS LINHAS
      --------------------------------------------------------------- */
 
@@ -465,6 +555,7 @@
     COLUNA_ZERO, POR_HORA, LINHA_PRIMEIRA, PASSO_LINHA, LINHA_ULTIMA, COLUNA_ULTIMA,
     ORDEM_FUNCOES, ordemDoGrupo,
     letra, numero, celulasDaLinha, lerTextos, lerMolde, moldeDe,
+    lerXfs, bordasDoArquivo, separarBarras,
     empacotar, barrasDoPlano, escreverAba, aplicarNaLinha, mapaDasAbas,
     celulaTexto, celulaNumero, celulaVazia,
   };
