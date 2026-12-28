@@ -624,7 +624,55 @@
   const REGIMES = {
     '6x1': { rotulo: '6x1', desc: 'Folgas saem do teto de horas da CH', folgasSemana: null },
     '5x2': { rotulo: '5x2', desc: '2 folgas em cada semana, de segunda a domingo', folgasSemana: 2 },
+    '5x2e': { rotulo: '5x2 equilibrada', folgasSemana: 2, equilibrada: true,
+      desc: '2 folgas por semana, com o domingo recebendo mais folgas que os dias úteis' },
   };
+  /* O DOMINGO NO REGIME EQUILIBRADO
+
+     Medido no 5x2 de hoje, com 29 pessoas: o domingo é o dia com MENOS
+     gente de folga do mês inteiro — 5,8 contra 8,8 a 9,4 nos outros
+     dias. A conta é aritmética. A regra manda exatamente um domingo por
+     pessoa, então os 29 domingos de folga se espalham pelos 5 domingos
+     do mês e dão 5,8 por domingo, enquanto nos outros dias a escolha é
+     livre e fica perto de 9. Resultado: três pessoas A MAIS trabalhando
+     no domingo do que numa terça, justamente no dia de menos voo.
+
+     A correção tem duas partes, e as duas são necessárias.
+
+     A primeira é a FAIXA. O piso continua 1 — ninguém fica sem domingo
+     — e o TETO sobe de 1 para 2. Dentro da faixa não há preferência
+     nenhuma: medi que qualquer empurrão em direção a 2, por menor que
+     fosse, fazia todo mundo terminar com exatamente 2, e aí o dia
+     voltava a depender do calendário.
+
+     A segunda é o PESO, e é ela que faz o trabalho. Uma cota fixa por
+     pessoa não é equilíbrio: medi o alvo de 2 e ele dá 11,6 pessoas de
+     folga por domingo num mês de 5 domingos e 14,5 num de 4 — um salto
+     de 25% decidido pelo calendário, não pela operação. Com o peso, o
+     domingo fica mais barato no equilíbrio diário e o solver chega
+     sozinho ao número de domingos que o mês exige, mantendo estável o
+     que de fato importa: quantas pessoas ficam no posto.
+
+     PESO_DOM foi calibrado contra o alvo da operação: 11 a 12 pessoas
+     de folga num domingo de 29. A conta teórica — o equilíbrio do custo
+     quadrático se dá onde peso × (2·dom + 1) = (2·útil + 1), que para
+     11,5 contra 7,5 dá dois terços — serviu de ponto de partida, e a
+     medição corrigiu para 0,60. Varrido em 0,75 · 0,667 · 0,60 · 0,55,
+     com 29 pessoas em meses de 4 e de 5 domingos: 0,75 dá 9,8 a 10,3
+     (abaixo do pedido), 0,667 dá 10,8 a 11,3, 0,60 dá 11,4 a 12,3 (o
+     alvo) e 0,55 começa a passar, com 12,8. */
+  const PESO_DOM = 0.60;
+  const TETO_DOM_EQ = 2;
+  const equilibrada = (st) => !!REGIMES[regimeDe(st)].equilibrada;
+
+  /* O peso de um dia no equilíbrio diário. Vive aqui, e não embutido no
+     laço de `generate`, para poder ser cobrado sozinho: aplicar o peso
+     fora do regime equilibrado muda a escala do 5x2 de quem não pediu
+     nada — e muda sem alterar nenhum número agregado, porque o teto de
+     um domingo por pessoa continua valendo. Foi medido: a escala sai
+     diferente, dia a dia, e nenhum teste de distribuição percebia. */
+  const pesoDoDia = (st, diaDaSemana) =>
+    (equilibrada(st) && diaDaSemana === 0 ? PESO_DOM : 1);
   const REGIME_PADRAO = '6x1';
   const regimeDe = (st) => (st && REGIMES[st.regime] ? st.regime : REGIME_PADRAO);
 
@@ -869,7 +917,7 @@
      não escolheu: férias, curso, marcação da planilha e o par conjugado.
      Sem ele a ilha se formava de graça contra qualquer folga já travada,
      que é de onde vinham quase todas. */
-  const BIG = 1e6, SHORT = 1e5, SUNPEN = 5e4, SUN2PEN = 4e4, CONJPEN = 2e4, EXTRA = 300, ADJ = 60,
+  const BIG = 1e6, SHORT = 1e5, SUNPEN = 5e4, SUN2PEN = 4e4,  CONJPEN = 2e4, EXTRA = 300, ADJ = 60,
     GAP1 = 60, GAP1F = 60;
 
 /* Não há um ADJ especial para a conjugada, e isso foi medido antes de
@@ -911,7 +959,7 @@
     const { D, dow, st } = ctx;
     const maxRun = st.maxRun;
     // estado fixo do dia (fixos + edições manuais)
-    const fx = new Array(D); let counted = 0, sunAvail = false;
+    const fx = new Array(D); let counted = 0, sunAvail = 0;
     for (let d = 0; d < D; d++) {
       const code = emp.fixed[d] || emp.manual[d];
       const k = kind(code, st);
@@ -919,7 +967,7 @@
       // meta, mas a sequência do 6x1 atravessa ele.
       fx[d] = { k, quebra: quebraSequencia(code, st), sun: dow[d] === 0 && (code === 'F' || code === 'AF' || code === 'CH') };
       if (k === 'offC') counted++;
-      if (dow[d] === 0 && k === 'free') sunAvail = true;
+      if (dow[d] === 0 && k === 'free') sunAvail++;
     }
     /* A meta dura é o PISO; o ideal é só o topo de uma faixa.
 
@@ -1005,9 +1053,25 @@
          estados o solver enxerga o bloco inteiro e a terceira custa BIG.
          Trava em 2 porque é só isso que a regra precisa saber: a partir
          daí qualquer folga nova já é a proibida. */
-      const S = R * (Kc + 1) * 2 * 3 * COTA;
-      const idx = (run, k, s, fr, w) => ((((run * (Kc + 1) + k) * 2 + s) * 3 + fr) * COTA) + (w || 0);
-      const domExtra = (s, ehDom) => (ehDom && s ? SUN2PEN : 0);
+      /* O estado do domingo deixa de ser um bit e passa a contar, com
+         teto. Contar sem teto não serve: o valor máximo viraria estado
+         absorvente e o domingo seguinte sairia de graça — foi o mesmo
+         erro que o comentário do SUN2PEN já registra. */
+      const equi = equilibrada(st);
+      const TETO_DOM = equi ? TETO_DOM_EQ : 1;
+      const NS = TETO_DOM + 1;
+      const S = R * (Kc + 1) * NS * 3 * COTA;
+      const idx = (run, k, s, fr, w) => ((((run * (Kc + 1) + k) * NS + s) * 3 + fr) * COTA) + (w || 0);
+      /* O piso continua 1 e o que muda é o TETO: 1 no regime de hoje,
+         2 no equilibrado. Dentro da faixa não há empurrão nenhum, e
+         isso foi medido: com um empurrão para o ideal, por menor que
+         fosse, TODOS acabavam com exatamente 2 domingos, e aí o dia
+         volta a depender do calendário — 11,6 pessoas de folga num mês
+         de 5 domingos contra 14,5 num de 4. Sem empurrão, quem decide
+         é o peso do dia, e o domingo fica estável perto de 11 nos dois
+         casos, com cada um levando 1 ou 2. */
+      const domExtra = (s, ehDom) => (ehDom && s >= TETO_DOM ? SUN2PEN : 0);
+      const maisDom = (s, ehDom) => (ehDom ? Math.min(s + 1, TETO_DOM) : s);
       // Dia de folga que já vem travado na planilha não é recusado — o
       // solver não pode mudá-lo. Ele só conta, para não encostar outra.
       const maisUma = (fr) => Math.min(fr + 1, 2);
@@ -1021,7 +1085,7 @@
         const f = fx[d];
         const fecha = temCota && semFecha[d];
         const alvoSem = temCota ? semAlvo[semIdx[d]] : 0;
-        for (let run = 0; run < R; run++) for (let k = 0; k <= Kc; k++) for (let s = 0; s < 2; s++) for (let fr = 0; fr < 3; fr++) for (let w = 0; w < COTA; w++) {
+        for (let run = 0; run < R; run++) for (let k = 0; k <= Kc; k++) for (let s = 0; s < NS; s++) for (let fr = 0; fr < 3; fr++) for (let w = 0; w < COTA; w++) {
           const i = idx(run, k, s, fr, w); const c0 = cur[i]; if (c0 === Infinity) continue;
           /* No dia que fecha a semana, a cota é conferida: o estado segue
              para o dia seguinte zerado, e quem não bateu o alvo paga BIG.
@@ -1070,7 +1134,7 @@
                 relax(idx(Math.min(run + 1, maxRun), k + 1, s, maisUma(fr), proxW(true)),
                   c0 + costDay[d] + adjFixed(d) * 0.5 + (over ? BIG : 0) + tresSeguidas(fr) + fechaCota(true), 2);
               } else {
-                relax(idx(0, k + 1, s || (dow[d] === 0 ? 1 : 0), maisUma(fr), proxW(true)),
+                relax(idx(0, k + 1, maisDom(s, dow[d] === 0), maisUma(fr), proxW(true)),
                   c0 + costDay[d] + adjFixed(d) * 0.5 + domExtra(s, dow[d] === 0) + tresSeguidas(fr) + fechaCota(true), 1);
               }
             }
@@ -1083,7 +1147,7 @@
           if (k + 1 <= Kc && !cotaCheia) {
             const pen = costDay[d] + (fr ? ADJ : 0) + adjFixed(d) + gapFixed(d)
               + (run === 1 && !(pr.unknown && d - 2 < 0) ? GAP1 : 0);
-            relax(idx(0, k + 1, s || (dow[d] === 0 ? 1 : 0), maisUma(fr), proxW(true)),
+            relax(idx(0, k + 1, maisDom(s, dow[d] === 0), maisUma(fr), proxW(true)),
               c0 + pen + domExtra(s, dow[d] === 0) + tresSeguidas(fr) + fechaCota(true), 1);
           }
         }
@@ -1091,7 +1155,7 @@
         cur = nxt;
       }
       let best = Infinity, bi = -1;
-      for (let run = 0; run < R; run++) for (let k = 0; k <= Kc; k++) for (let s = 0; s < 2; s++) for (let fr = 0; fr < 3; fr++) for (let w = 0; w < COTA; w++) {
+      for (let run = 0; run < R; run++) for (let k = 0; k <= Kc; k++) for (let s = 0; s < NS; s++) for (let fr = 0; fr < 3; fr++) for (let w = 0; w < COTA; w++) {
         const i = idx(run, k, s, fr, w); if (cur[i] === Infinity) continue;
         // Exatamente 1 domingo: a falta é punida aqui, o excedente já foi
         // cobrado dia a dia por domExtra().
@@ -1100,7 +1164,11 @@
         // folga da virada, que não se cobra nem se proíbe.
         const faltou = k < need ? (need - k) * SHORT : 0;
         const sobrou = k > needMax ? (k - needMax) * EXTRA : 0;
-        let c = cur[i] + faltou + sobrou + (!s && sunAvail ? SUNPEN : 0);
+        /* Ficar sem nenhum domingo é falta dura, e continua sendo. O
+           piso é 1 nos dois regimes; o que o equilibrado solta é o
+           teto, não o piso. */
+        const pisoDom = Math.min(1, sunAvail);
+        let c = cur[i] + faltou + sobrou + Math.max(0, pisoDom - s) * SUNPEN;
         if (c < best) { best = c; bi = i; }
       }
       const gen = new Array(D).fill('');
@@ -1213,10 +1281,20 @@
         for (let d = 0; d < D; d++) if (isNonWorking(eff(e, d))) { lg[d] += sign; loadB[d] += sign; }
       };
       all.forEach((e) => add(e, 1));
+      /* O equilíbrio diário mira uma curva que não é mais plana.
+
+         O custo é quadrático na quantidade de gente já de folga no dia,
+         o que espalha as folgas por igual. Espalhar por igual é o certo
+         quando todos os dias pesam o mesmo — e o domingo não pesa: tem
+         menos voo. Multiplicar o custo do domingo por PESO_DOM torna
+         folgar nele mais barato, e o equilíbrio passa a se dar com mais
+         gente de folga ali, que é o que a operação pede. */
+      const pesoDia = (d) => pesoDoDia(st, dow[d]);
       const cost = (e, ei) => {
         const lg = loadG.get(e._g); const gsz = e._g.emps.length; const bsz = all.length;
         return Array.from({ length: D }, (_, d) =>
-          (2 * lg[d] + 1) * (12 / Math.max(3, gsz)) + 0.35 * (2 * loadB[d] + 1) * (12 / Math.max(6, bsz)) +
+          ((2 * lg[d] + 1) * (12 / Math.max(3, gsz))
+            + 0.35 * (2 * loadB[d] + 1) * (12 / Math.max(6, bsz))) * pesoDia(d) +
           0.002 * ((d * 7 + ei * 13) % 17));
       };
       const freeCount = (e) => e.fixed.filter((c, d) => !c && !e.manual[d]).length;
@@ -2063,7 +2141,7 @@
 
   const api = { loadWorkbook, buildModel, generate, validate, groupTSV, buildXlsx, defaultSettings, kind, quebraSequencia, eff, colName, DOW, MESES,
     loadCursos, indexarCursos, aplicarCursos, limparCursos, matNum, dataCurso, patchWorkbook,
-    REGIMES, REGIME_PADRAO, regimeDe, requirement, serialToDate, marcarRepetidos, chaveNome,
+    REGIMES, REGIME_PADRAO, regimeDe, equilibrada, PESO_DOM, pesoDoDia, requirement, serialToDate, marcarRepetidos, chaveNome,
     aplicarAniversarios, diaMes, acharColunaAniversario, finalizarXlsx,
     /* O leitor e o escritor de zip saem daqui porque o otimizador de
        distribuição precisa fazer cirurgia no mesmo tipo de arquivo, e

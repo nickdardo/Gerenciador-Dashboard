@@ -46,7 +46,7 @@ function pageFolgas(el) {
 
   document.getElementById('fg-modelos').innerHTML = fgmBlocoHTML();
   document.getElementById('fg-launcher').innerHTML = folgasLauncherHTML({
-    eyebrow: 'Com a planilha preenchida · escala 6x1 e 5x2',
+    eyebrow: 'Com a planilha preenchida · escala 6x1, 5x2 e 5x2 equilibrada',
     titulo: 'Suba o arquivo e gere as folgas',
   });
   folgasLauncherMontar();
@@ -244,9 +244,16 @@ function folgasOverlayHTML() {
           title="Folgas saem do teto de horas da CH — 5 ou 6 no mês">6x1</button>
         <button class="fg-regime-op" type="button" data-regime="5x2" aria-pressed="false"
           title="2 folgas em cada semana, de segunda a domingo">5x2</button>
-        <button class="fg-regime-op" type="button" data-regime="5x2c" aria-pressed="false"
-          title="5x2 com folga conjugada: em uma semana do mês as duas folgas saem juntas, no par de dias que o painel achar melhor">5x2 conjugada</button>
+        <button class="fg-regime-op" type="button" data-regime="5x2e" aria-pressed="false"
+          title="5x2 equilibrada: o domingo passa a receber mais folgas que os dias úteis, porque tem menos voo">5x2 equilibrada</button>
       </div>
+      <!-- A conjugada é uma chave, e não um quarto botão, porque ela vale
+           igual no 5x2 e no 5x2 equilibrada: como botão, cada regime novo
+           dobraria a fileira. Fora do 5x2 ela não existe, então desliga. -->
+      <label class="fg-conj" id="fg-conj-wrap"
+        title="Em uma semana do mês as duas folgas saem juntas, no par de dias que o painel achar melhor">
+        <input type="checkbox" id="fg-conj"> <span>Folgas conjugadas</span>
+      </label>
       <span class="fg-barmeta" id="fg-file-name"></span>
       <div class="fg-actions">
         <button class="fg-btn" id="fg-btn-regen" type="button" disabled>Gerar de novo</button>
@@ -294,7 +301,8 @@ function folgasOverlayHTML() {
           <label>Domingo e folga conjugada</label>
           <ul>
             <li>Todo colaborador folga <b>exatamente 1 domingo</b> no mês — nem nenhum, nem dois. Um segundo domingo é erro, mesmo que já venha lançado na planilha. Domingo dentro das férias (L) não conta: quem estava de férias não gastou o domingo dele.</li>
-            <li>No regime <b>5x2 conjugada</b>, cada colaborador tem <b>uma semana do mês com as duas folgas juntas</b>. O painel escolhe a semana e o par de dias mais barato para a operação; sábado+domingo vale, domingo+segunda não, porque atravessa a virada da semana.</li>
+            <li>Com <b>folgas conjugadas</b> ligado, cada colaborador tem <b>uma semana do mês com as duas folgas juntas</b>. O painel escolhe a semana e o par de dias mais barato para a operação; sábado+domingo vale, domingo+segunda não, porque atravessa a virada da semana. Vale no 5x2 e no 5x2 equilibrada.</li>
+            <li>No regime <b>5x2 equilibrada</b>, o <b>domingo recebe mais folgas que os dias úteis</b>, porque tem menos voo. Cada colaborador fica com <b>1 ou 2 domingos</b> no mês, em vez de exatamente 1. Medido com 29 pessoas: o domingo sai de 5,8 pessoas de folga para cerca de 11, e os dias úteis caem de 8,8 para 7,8. O número de folgas de cada um no mês não muda.</li>
             <li>Não é folga a mais: são as <b>mesmas duas folgas daquela semana</b>, uma colada na outra. O total do mês não muda.</li>
             <li>O código <b>FA</b> saiu: a conjugada são dois <b>F</b> lado a lado. Planilhas antigas com FA continuam sendo lidas, e ali ele vale como folga.</li>
           </ul>
@@ -376,7 +384,11 @@ function folgasMontar() {
     try {
       const salvo = localStorage.getItem('gde_folgas_regime');
       if (salvo === '5x2c') { st0.regime = '5x2'; st0.conjugada = true; }
-      else if (salvo && E.REGIMES[salvo]) st0.regime = salvo;
+      else if (salvo && E.REGIMES[salvo]) {
+        st0.regime = salvo;
+        st0.conjugada = localStorage.getItem('gde_folgas_conjugada') === '1';
+      }
+      if ((E.REGIMES[E.regimeDe(st0)].folgasSemana || 0) < 2) st0.conjugada = false;
     } catch (_) {}
     window._fgState = { wb: null, model: null, st: st0, tab: 0, file: '', sample: false, open: new Set(), busy: false, cursos: null, cursosFile: '', prog: null, progFile: '', plano: null };
   }
@@ -445,44 +457,78 @@ function folgasMontar() {
     const reg = E.REGIMES[E.regimeDe(S.st)];
     const quantas = reg.folgasSemana != null ? `${reg.folgasSemana} folgas por semana (segunda a domingo)` : "folgas pelo teto de horas da CH";
     $('#fg-rules-hint').textContent = `· ${quantas} · máx. ${S.st.maxRun} dias seguidos · máx. 2 folgas seguidas`
-      + ` · exatamente 1 domingo${S.st.conjugada ? ' · uma semana com as folgas conjugadas' : ''}`;
+      + (E.equilibrada(S.st) ? ' · 1 ou 2 domingos, com o domingo recebendo mais folgas' : ' · exatamente 1 domingo')
+      + (S.st.conjugada ? ' · uma semana com as folgas conjugadas' : '');
   }
 
   /* O seletor de regime e o subtítulo andam juntos — se divergirem, a tela
      passa a mentir sobre qual regra acabou de rodar. */
-  /* O botão guarda três escolhas — 6x1, 5x2 e 5x2 conjugada —, mas o
-     motor só conhece dois regimes: a conjugada é uma variação de ONDE o
-     5x2 põe as duas folgas da semana, não um regime novo. */
-  const escolhaAtual = () => (E.regimeDe(S.st) === '5x2' && S.st.conjugada ? '5x2c' : E.regimeDe(S.st));
+  /* Regime e conjugada são escolhas SEPARADAS na tela, e isso mudou.
+
+     Antes a conjugada era um terceiro botão, "5x2 conjugada", porque só
+     havia um regime em que ela cabia. Com o 5x2 equilibrada seriam
+     quatro botões para duas perguntas, e cada regime novo dobraria a
+     fileira de novo. Como chave, as duas perguntas ficam explícitas: o
+     regime diz quantas folgas e com que peso nos dias; a chave diz se
+     uma semana do mês sai com as duas juntas. */
+  const conjugadaCabe = () => (E.REGIMES[E.regimeDe(S.st)].folgasSemana || 0) >= 2;
 
   function sincronizarRegime() {
-    const atual = escolhaAtual();
+    const atual = E.regimeDe(S.st);
     document.querySelectorAll('.fg-regime-op').forEach((b) => {
       const meu = b.dataset.regime === atual;
       b.classList.toggle('on', meu);
       b.setAttribute('aria-pressed', meu ? 'true' : 'false');
     });
+    const cabe = conjugadaCabe();
+    const cx = $('#fg-conj'); const wrap = $('#fg-conj-wrap');
+    if (cx) { cx.checked = cabe && !!S.st.conjugada; cx.disabled = !cabe; }
+    if (wrap) {
+      wrap.classList.toggle('off', !cabe);
+      wrap.title = cabe
+        ? 'Em uma semana do mês as duas folgas saem juntas, no par de dias que o painel achar melhor'
+        : 'A folga conjugada precisa de 2 folgas na semana, então não vale no 6x1';
+    }
     const olho = $('#fg-eyebrow');
     if (olho) {
-      olho.textContent = `Escala ${E.regimeDe(S.st)}${S.st.conjugada ? ' conjugada' : ''} · distribuição automática`;
+      const rot = E.REGIMES[atual].rotulo;
+      olho.textContent = `Escala ${rot}${cabe && S.st.conjugada ? ' · folgas conjugadas' : ''} · distribuição automática`;
     }
   }
 
-  function trocarRegime(escolha) {
-    const regime = escolha === '5x2c' ? '5x2' : escolha;
-    if (!E.REGIMES[regime] || escolha === escolhaAtual()) return;
+  /* Guarda as duas escolhas. O valor antigo '5x2c' ainda está no
+     navegador de quem já usava o painel, e é lido como 5x2 com a chave
+     ligada — sem isso, quem estava na conjugada voltaria para o 5x2 puro
+     sem perceber. */
+  function salvarEscolha() {
+    try {
+      localStorage.setItem('gde_folgas_regime', E.regimeDe(S.st));
+      localStorage.setItem('gde_folgas_conjugada', S.st.conjugada ? '1' : '0');
+    } catch (_) {}
+  }
+
+  function aplicarEscolha(regime, conjugada, aviso) {
     S.st.regime = regime;
-    S.st.conjugada = escolha === '5x2c';
-    try { localStorage.setItem('gde_folgas_regime', escolha); } catch (_) {}
+    S.st.conjugada = !!conjugada && (E.REGIMES[regime].folgasSemana || 0) >= 2;
+    salvarEscolha();
     sincronizarRegime();
     // Trocar o regime muda quantas folgas cada pessoa tem: sem regerar, a
     // tela ficaria mostrando a distribuição do regime antigo.
     if (S.model) regenerate();
-    else {
-      toast(S.st.conjugada
-        ? 'Regime 5x2 com folga conjugada: 2 folgas por semana e, em uma das semanas, as duas juntas. Solte a escala do mês para gerar.'
-        : `Regime ${regime}: ${E.REGIMES[regime].desc}. Solte a escala do mês para gerar.`, 5000);
-    }
+    else if (aviso) toast(aviso, 5000);
+  }
+
+  function trocarRegime(regime) {
+    if (!E.REGIMES[regime] || regime === E.regimeDe(S.st)) return;
+    aplicarEscolha(regime, S.st.conjugada,
+      `Regime ${E.REGIMES[regime].rotulo}: ${E.REGIMES[regime].desc}. Solte a escala do mês para gerar.`);
+  }
+
+  function trocarConjugada(ligada) {
+    if (!conjugadaCabe() || !!S.st.conjugada === !!ligada) return;
+    aplicarEscolha(E.regimeDe(S.st), ligada, ligada
+      ? 'Folgas conjugadas ligadas: em uma semana do mês as duas folgas saem juntas. Solte a escala do mês para gerar.'
+      : 'Folgas conjugadas desligadas. Solte a escala do mês para gerar.');
   }
 
   function renderTabs() {
@@ -1172,6 +1218,8 @@ function folgasMontar() {
   });
   document.querySelectorAll('.fg-regime-op').forEach((b) =>
     b.addEventListener('click', () => trocarRegime(b.dataset.regime)));
+  const cxConj = $('#fg-conj');
+  if (cxConj) cxConj.addEventListener('change', () => trocarConjugada(cxConj.checked));
   sincronizarRegime();
   $('#fg-opt-run').addEventListener('change', (ev) => { S.st.maxRun = +ev.target.value; regenerate(); });
   $('#fg-opt-af').addEventListener('change', (ev) => { S.st.afCounts = ev.target.checked; regenerate(); });

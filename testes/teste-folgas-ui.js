@@ -333,6 +333,67 @@ function paginaDeTeste() {
   }
 
   /* ------------------------------------------------ 8. fechar a camada */
+  sec('7e. Regime e folga conjugada são duas escolhas, não uma fileira de botões');
+  {
+    /* Antes a conjugada era um terceiro botão, "5x2 conjugada". Com o
+       5x2 equilibrada seriam quatro botões para duas perguntas, e cada
+       regime novo dobraria a fileira. Como chave, as duas perguntas
+       ficam separadas — e o que este teste cobra é que elas continuem
+       casadas com o motor, porque uma tela que mostra um regime e gera
+       outro é pior do que uma tela feia. */
+    const ler = () => page.evaluate(() => ({
+      botoes: [...document.querySelectorAll('.fg-regime-op')].map((b) => ({
+        r: b.dataset.regime, on: b.classList.contains('on'),
+        pressed: b.getAttribute('aria-pressed') })),
+      chave: (() => { const c = document.getElementById('fg-conj');
+        return c ? { marcada: c.checked, desligada: c.disabled } : null; })(),
+      apagada: !!document.querySelector('#fg-conj-wrap.off'),
+      olho: (document.getElementById('fg-eyebrow') || {}).textContent || '',
+    }));
+
+    const ini = await ler();
+    eq(ini.botoes.length, 3, 'são três botões de regime, e não cinco');
+    ok(ini.botoes.map((b) => b.r).join(',') === '6x1,5x2,5x2e',
+      'na ordem 6x1, 5x2, 5x2 equilibrada · ' + ini.botoes.map((b) => b.r).join(','));
+    ok(!!ini.chave, 'e existe a chave de folgas conjugadas ao lado');
+
+    /* No 6x1 a conjugada não existe: precisa de 2 folgas na semana. Ela
+       apaga em vez de sumir, para a tela não mudar de tamanho. */
+    ok(ini.chave.desligada && ini.apagada,
+      'no 6x1 a chave fica desligada e apagada, porque a conjugada precisa de 2 folgas na semana');
+
+    await page.click('.fg-regime-op[data-regime="5x2e"]');
+    await page.waitForTimeout(250);
+    const eqb = await ler();
+    ok(eqb.botoes.find((b) => b.r === '5x2e').on, 'clicar no equilibrada acende o botão');
+    eq(eqb.botoes.find((b) => b.r === '5x2e').pressed, 'true', 'e marca aria-pressed, para quem navega por teclado');
+    ok(!eqb.chave.desligada && !eqb.apagada, 'e a chave da conjugada acorda');
+    ok(/equilibrada/i.test(eqb.olho), 'o subtítulo acompanha · ' + eqb.olho);
+
+    await page.click('#fg-conj');
+    await page.waitForTimeout(250);
+    const comConj = await ler();
+    ok(comConj.chave.marcada, 'a chave liga');
+    ok(/conjugada/i.test(comConj.olho) && /equilibrada/i.test(comConj.olho),
+      'e o subtítulo passa a mostrar as DUAS escolhas · ' + comConj.olho);
+
+    /* Voltar para o 6x1 tem de desligar a conjugada de verdade, não só
+       escondê-la: deixar o estado ligado por baixo faria o motor
+       receber uma combinação que não existe. */
+    await page.click('.fg-regime-op[data-regime="6x1"]');
+    await page.waitForTimeout(250);
+    const volta = await ler();
+    ok(!volta.chave.marcada && volta.chave.desligada,
+      'voltando ao 6x1 a conjugada desliga de verdade');
+    ok(!/conjugada/i.test(volta.olho), 'e some do subtítulo · ' + volta.olho);
+
+    await page.click('.fg-regime-op[data-regime="5x2"]');
+    await page.waitForTimeout(250);
+    const cinco = await ler();
+    ok(cinco.botoes.find((b) => b.r === '5x2').on && !cinco.chave.desligada,
+      'e o 5x2 comum também aceita a conjugada');
+  }
+
   sec('8. Fechar devolve o painel');
   {
     await page.keyboard.press('Escape');

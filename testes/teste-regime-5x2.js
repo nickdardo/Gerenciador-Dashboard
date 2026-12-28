@@ -84,8 +84,13 @@ function maiorBlocoDeFolga(m, e, st) {
 sec('1. O regime existe e o 6x1 continua sendo o padrão');
 {
   const nomes = Object.keys(E.REGIMES);
-  eq(nomes.length, 2, 'são dois regimes (' + nomes.join(', ') + ')');
-  ok(nomes.includes('6x1') && nomes.includes('5x2'), 'chamados 6x1 e 5x2');
+  eq(nomes.length, 3, 'são três regimes (' + nomes.join(', ') + ')');
+  ok(nomes.includes('6x1') && nomes.includes('5x2'), 'os dois originais continuam, 6x1 e 5x2');
+  ok(nomes.includes('5x2e'), 'e entrou o 5x2 equilibrada, que dá mais folgas no domingo');
+  ok(!E.equilibrada({ regime: '6x1' }) && !E.equilibrada({ regime: '5x2' }),
+    'o equilíbrio do domingo NÃO vale nos dois regimes antigos — eles não mudam');
+  ok(E.equilibrada({ regime: '5x2e' }), 'e vale no regime novo');
+  eq(E.REGIMES['5x2e'].folgasSemana, 2, 'o equilibrado continua sendo 5x2: 2 folgas por semana');
   eq(E.REGIME_PADRAO, '6x1', 'o padrão é o 6x1 — quem não escolher nada continua como antes');
   eq(E.defaultSettings().regime, '6x1', 'e as configurações de fábrica trazem o padrão');
   eq(E.regimeDe({}), '6x1', 'sem regime definido, cai no padrão');
