@@ -115,22 +115,70 @@
      que veio do arquivo, exatamente como seria sobre um recém-gerado —
      é o mesmo conferente, e é isso que faz a auditoria valer: se um dia
      a regra mudar, muda nos dois lugares ao mesmo tempo. */
-  function auditar(model, st) {
+  /* `regras` é a lista de tipos que a tela quer ver; sem ela, tudo.
+
+     O filtro mora AQUI e não na pintura, de propósito: a contagem do
+     resumo — regras quebradas, avisos, pessoas com erro — tem de bater
+     com a lista logo abaixo dela. Filtrar só na hora de desenhar faria
+     o cabeçalho dizer 115 e a lista mostrar 12. */
+  function auditar(model, st, regras) {
     for (const e of pessoasDe(model)) e.issues = [];
     E.validate(model, st);
 
+    const querTudo = !regras || !regras.length;
+    const querido = new Set(regras || []);
+    /* Aviso sem tipo é aviso que alguém esqueceu de catalogar: entra
+       sempre, porque sumir calado é pior do que aparecer fora de hora. */
+    const entra = (i) => querTudo || !i.tipo || querido.has(i.tipo);
+
+    /* Erro e aviso são problema; `info` é informação — "esta pessoa
+       ficou com 1 domingo" não é regra quebrada. Por isso o info só
+       aparece quando a regra dele foi marcada de propósito: ligado
+       sempre, afogaria a lista com uma linha por pessoa; escondido
+       sempre, a caixa de seleção não faria nada ao ser marcada, que foi
+       exatamente o que aconteceu na primeira versão. */
+    const nivelEntra = (i) => (i.lv === 'erro' || i.lv === 'aviso')
+      || (i.lv === 'info' && !!i.tipo && querido.has(i.tipo));
+
+    /* Antes de filtrar, a conta cheia por tipo — é com ela que a tela
+       diz "há 103 de cota semanal que o senhor não está vendo", em vez
+       de deixar o número sumir sem explicação. */
+    const porTipo = {};
+    {
+      /* Contado por PESSOA e por texto, não por registro.
+
+         Quem está em duas abas gera o mesmo aviso duas vezes, e a lista
+         de problemas junta os dois — então contar registros faria o
+         cabeçalho dizer 6 onde a lista mostra 3. As duas contas olham a
+         mesma escala e têm de fechar. */
+      const vistos = new Set();
+      for (const e of pessoasDe(model)) {
+        const quem = String(e.mat || e.name || '').trim().toUpperCase();
+        for (const i of (e.issues || [])) {
+          if (!['erro', 'aviso', 'info'].includes(i.lv)) continue;
+          const t = i.tipo || '(sem tipo)';
+          const chave = quem + '|' + t + '|' + i.t;
+          if (vistos.has(chave)) continue;
+          vistos.add(chave);
+          porTipo[t] = (porTipo[t] || 0) + 1;
+        }
+      }
+    }
+
     let problemas = [];
-    let erros = 0, avisos = 0, comErro = 0;
+    let erros = 0, avisos = 0, infos = 0, comErro = 0;
     for (const e of pessoasDe(model)) {
-      const meus = (e.issues || []).filter((i) => i.lv === 'erro' || i.lv === 'aviso');
+      const meus = (e.issues || []).filter((i) => nivelEntra(i) && entra(i));
       if (!meus.length) continue;
       const nErro = meus.filter((i) => i.lv === 'erro').length;
+      const nInfo = meus.filter((i) => i.lv === 'info').length;
       erros += nErro;
-      avisos += meus.length - nErro;
+      avisos += meus.length - nErro - nInfo;
+      infos += nInfo;
       if (nErro) comErro++;
       problemas.push({
         nome: e.name || '', mat: e.mat || '', grupo: e._g ? (e._g.name || e._g.label || '') : '',
-        itens: meus.map((i) => ({ lv: i.lv, t: i.t })),
+        itens: meus.map((i) => ({ lv: i.lv, t: i.t, tipo: i.tipo || '' })),
       });
     }
     /* Uma pessoa que aparece em duas abas vira dois registros, e os dois
@@ -150,6 +198,7 @@
     problemas = [...porPessoa.values()];
     erros = problemas.reduce((n, p) => n + p.itens.filter((i) => i.lv === 'erro').length, 0);
     avisos = problemas.reduce((n, p) => n + p.itens.filter((i) => i.lv === 'aviso').length, 0);
+    infos = problemas.reduce((n, p) => n + p.itens.filter((i) => i.lv === 'info').length, 0);
     comErro = problemas.filter((p) => p.itens.some((i) => i.lv === 'erro')).length;
 
     /* Erro primeiro, e dentro disso quem tem mais: a lista é lida de
@@ -163,8 +212,14 @@
     const metricas = medir(model, st);
     return {
       problemas,
-      regras: { erros, avisos, pessoasComErro: comErro, pessoas: pessoasDe(model).length },
+      regras: { erros, avisos, infos, pessoasComErro: comErro, pessoas: pessoasDe(model).length },
       metricas,
+      porTipo,
+      /* NÃO se chama `regras`: esse nome já é do objeto com as contagens
+         (erros, avisos, pessoasComErro). A primeira versão o atropelou e
+         o cabeçalho da tela passou a mostrar "undefined" em todos os
+         números, sem erro nenhum no console. */
+      regrasEscolhidas: regras ? regras.slice() : null,
       /* A lista de problemas continua existindo mesmo numa escala em
          branco — quem quiser ver, vê. O que muda é que a tela não
          começa por ela. */

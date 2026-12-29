@@ -238,6 +238,140 @@ sec('7. As medidas batem com o que se vê na escala');
     'a soma das folgas por dia bate com a soma por pessoa — as duas contas olham a mesma escala');
 }
 
+sec('8. Escolher o que procurar');
+{
+  /* Uma escala real devolve centenas de linhas, e quem confere está
+     atrás de UMA coisa de cada vez. Mostrar tudo sempre é o mesmo que
+     não mostrar nada — daí a seleção por regra. */
+  const v = escalaQueChegou((g) => {
+    g[0].fixed[10] = 'F'; g[0].fixed[11] = 'F'; g[0].fixed[12] = 'F';   // 3 coladas
+    for (let d = 0; d < 31; d++) g[4].fixed[d] = '';                     // mês sem folga
+    g[6].fixed[1] = 'CH';                                                // 2/jan, sábado
+  });
+
+  const tudo = C.auditar(v, st5);
+  const soColadas = C.auditar(v, st5, ['coladas']);
+  ok(tudo.regras.erros > soColadas.regras.erros,
+    `filtrar reduz o que aparece (${tudo.regras.erros} para ${soColadas.regras.erros})`);
+  const tipos = new Set(soColadas.problemas.flatMap((p) => p.itens.map((i) => i.tipo)));
+  ok([...tipos].every((t) => t === 'coladas' || !t),
+    'e só sobra o que foi pedido · ' + [...tipos].join(', '));
+
+  /* O cabeçalho tem de bater com a lista. Filtrar só na pintura faria
+     o resumo dizer um número e a lista mostrar outro. */
+  const somaListada = soColadas.problemas.reduce((n, p) => n + p.itens.filter((i) => i.lv === 'erro').length, 0);
+  eq(soColadas.regras.erros, somaListada, 'o número do resumo é a soma do que está na lista');
+  eq(soColadas.regras.pessoasComErro, soColadas.problemas.filter((p) => p.itens.some((i) => i.lv === 'erro')).length,
+    'e as pessoas com erro também');
+
+  /* A conta por tipo ignora o filtro: é com ela que a tela avisa
+     "há 103 de cota semanal que o senhor não está vendo". */
+  eq(JSON.stringify(soColadas.porTipo), JSON.stringify(tudo.porTipo),
+    'a conta por tipo é a mesma com ou sem filtro — ela é o que não foi visto');
+  ok((tudo.porTipo.coladas || 0) > 0, 'e conta as coladas plantadas');
+
+  /* Lista vazia quer dizer tudo, não nada: uma tela que ainda não
+     escolheu regra nenhuma não pode esconder a escala inteira. */
+  eq(C.auditar(v, st5, []).regras.erros, tudo.regras.erros, 'sem regra escolhida, mostra tudo');
+  eq(C.auditar(v, st5, null).regras.erros, tudo.regras.erros, 'e sem o argumento também');
+}
+
+sec('9. Toda regra tem código, e todo código está no catálogo');
+{
+  /* A defesa contra o esquecimento: quem acrescentar uma regra ao
+     validador e não a catalogar deixa uma caixa de seleção faltando na
+     tela, e o aviso vira invisível para quem filtra. Este teste varre
+     cenários variados, junta todos os tipos que saíram e cobra que cada
+     um esteja no catálogo. */
+  const catalogo = new Set(E.REGRAS_CONFERE.map((r) => r.id));
+  const vistos = new Set();
+  const cenarios = [
+    ['limpa', () => {}],
+    ['coladas', (g) => { g[0].fixed[10] = 'F'; g[0].fixed[11] = 'F'; g[0].fixed[12] = 'F'; }],
+    ['sem folga', (g) => { for (let d = 0; d < 31; d++) g[1].fixed[d] = ''; }],
+    ['curso no fim de semana', (g) => { g[2].fixed[1] = 'CH'; g[3].fixed[2] = 'CH'; }],
+    ['semana cheia', (g) => { for (let d = 0; d < 7; d++) g[4].fixed[d] = 'F'; }],
+    ['domingos demais', (g, m) => { for (let d = 0; d < m.days; d++) if (m.dow[d] === 0) g[5].fixed[d] = 'F'; }],
+  ];
+  for (const [nome, quebra] of cenarios) {
+    const mod = escalaQueChegou(quebra);
+    C.auditar(mod, st5);
+    for (const e of C.pessoasDe(mod)) {
+      for (const i of (e.issues || [])) {
+        if (i.lv !== 'erro' && i.lv !== 'aviso') continue;
+        ok(!!i.tipo, `[${nome}] todo aviso traz um código: "${String(i.t).slice(0, 48)}"`);
+        if (i.tipo) vistos.add(i.tipo);
+      }
+    }
+  }
+  for (const t of vistos) ok(catalogo.has(t), `o código "${t}" está no catálogo de regras da tela`);
+  ok(vistos.size >= 4, `os cenários exercitaram ${vistos.size} regras diferentes`);
+
+  /* E o catálogo não inventa regra que o validador não emite. */
+  eq(E.REGRAS_PADRAO.length > 0, true, 'há regras ligadas por padrão');
+  ok(E.REGRAS_PADRAO.every((id) => catalogo.has(id)), 'e todas elas existem no catálogo');
+  for (const r of E.REGRAS_CONFERE) {
+    ok(!!r.rotulo && !!r.desc, `a regra "${r.id}" tem rótulo e explicação para a tela`);
+  }
+}
+
+sec('10. As regras que a operação pediu');
+{
+  /* Curso em fim de semana: custa duas vezes — é o dia de menos gente
+     no posto, e o colaborador perde o fim de semana sem folga. */
+  const comCurso = escalaQueChegou((g) => { g[0].fixed[1] = 'CH'; g[1].fixed[5] = 'CH'; });
+  const r = C.auditar(comCurso, st5, ['curso-fds']);
+  const achados = r.problemas.flatMap((p) => p.itens.filter((i) => i.tipo === 'curso-fds'));
+  eq(achados.length, 1, 'o curso de sábado é acusado');
+  ok(/sábado/i.test(achados[0].t), 'dizendo o dia da semana · ' + achados[0].t.slice(0, 50));
+  ok(!r.problemas.some((p) => p.nome === C.pessoasDe(comCurso)[1].name),
+    'e o curso de quarta-feira não é acusado');
+
+  /* Nenhum domingo de folga no mês: ninguém cobrava isso antes — o
+     validador só olhava quem passava do teto. */
+  const semDomingo = escalaQueChegou((g, m) => {
+    for (let d = 0; d < m.days; d++) if (m.dow[d] === 0) g[2].fixed[d] = '';
+  });
+  const rd = C.auditar(semDomingo, st5, ['domingo-zero']);
+  ok(rd.problemas.length >= 1, 'quem passa o mês sem um domingo de folga é sinalizado');
+  ok(/Sem domingo de folga|Nenhum domingo/.test(rd.problemas[0].itens[0].t),
+    '· ' + rd.problemas[0].itens[0].t.slice(0, 60));
+
+  /* Quantos domingos: no 5x2 todos têm exatamente 1, que é o normal do
+     regime — então ninguém é sinalizado, e é assim que tem de ser. */
+  const limpa = C.auditar(escalaQueChegou(), st5, ['domingo-conta']);
+  eq(limpa.problemas.length, 0,
+    'no 5x2, onde todos têm o mesmo 1 domingo, a regra não gera ruído');
+
+  /* É no equilibrada que ela trabalha: o normal são 2 domingos, e quem
+     ficou com 1 é quem vai perguntar por que o colega folgou dois.
+     Sem um caso em que a regra DISPARA, desligá-la passaria batido —
+     foi o que aconteceu quando quebrei esta defesa de propósito e o
+     teste continuou verde. */
+  const stEq = Object.assign(E.defaultSettings(), { regime: '5x2e' });
+  const mEq = mkModel(2027, 0, PREVS);
+  E.generate(mEq, stEq);
+  const vindaEq = mkModel(2027, 0, PREVS);
+  C.pessoasDe(vindaEq).forEach((e, i) => {
+    const o = C.pessoasDe(mEq)[i];
+    for (let d = 0; d < vindaEq.month.days; d++) e.fixed[d] = E.eff(o, d) || '';
+  });
+  const rEq = C.auditar(vindaEq, stEq, ['domingo-conta']);
+  const domingosDe = (e) => {
+    let n = 0;
+    for (let d = 0; d < vindaEq.month.days; d++) {
+      if (vindaEq.month.dow[d] === 0 && ['F', 'AF', 'CH'].includes(String(e.fixed[d] || '').toUpperCase())) n++;
+    }
+    return n;
+  };
+  const comUm = C.pessoasDe(vindaEq).filter((e) => domingosDe(e) === 1).length;
+  ok(comUm > 0, `no equilibrada há quem fique com 1 domingo (${comUm} pessoas)`);
+  eq(rEq.problemas.length, comUm,
+    'e a regra sinaliza exatamente essas pessoas, nem mais nem menos');
+  ok(rEq.problemas.every((p) => /1 domingo/.test(p.itens[0].t)),
+    'dizendo quantos foram · ' + (rEq.problemas[0] ? rEq.problemas[0].itens[0].t.slice(0, 60) : ''));
+}
+
 /* ===================================================================== */
 console.log('');
 console.log('──────────────────────────────────────────────────────────');

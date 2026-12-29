@@ -81,8 +81,8 @@ function conferirMontar() {
       const model = E.buildModel(wb);
       const g = regimeGuardado();
       const st = Object.assign(E.defaultSettings(), g);
-      estado = { model, rotulo: file.name, st };
-      estado.auditoria = C.auditar(model, st);
+      estado = { model, rotulo: file.name, st, regras: E.REGRAS_PADRAO.slice() };
+      reauditar();
       if (nome) nome.textContent = file.name;
       pintar();
     } catch (err) {
@@ -90,6 +90,38 @@ function conferirMontar() {
       saida().innerHTML = `<div class="fg-err"><b>Não consegui ler o arquivo.</b> ${esc(err && err.message ? err.message : err)}
         <br><small>Precisa ser o <b>.xlsx</b> da escala no modelo do Gerenciador — não .xls nem .xlsb.</small></div>`;
     }
+  }
+
+  /* Refaz a conferência sem reler o arquivo. Trocar uma regra ou o
+     regime custa só o validador, que é rápido; reler a planilha de 277
+     pessoas a cada clique seria uma espera sem motivo. */
+  function reauditar() {
+    estado.auditoria = C.auditar(estado.model, estado.st, estado.regras);
+    pintar();
+  }
+
+  function caixasDeRegra() {
+    const porTipo = (estado.auditoria && estado.auditoria.porTipo) || {};
+    return `<div class="cf-regras">
+      <div class="cf-regras-cab">
+        <b>O que procurar</b>
+        <span>
+          <button type="button" class="cf-mini" id="cf-todas">todas</button>
+          <button type="button" class="cf-mini" id="cf-poucas">só as principais</button>
+        </span>
+      </div>
+      <div class="cf-regras-grade">
+        ${E.REGRAS_CONFERE.map((r) => {
+          const n = porTipo[r.id] || 0;
+          const on = estado.regras.includes(r.id);
+          return `<label class="cf-regra${n ? '' : ' vazia'}" title="${esc(r.desc)}">
+            <input type="checkbox" data-regra="${esc(r.id)}"${on ? ' checked' : ''}>
+            <span class="cf-regra-rot">${esc(r.rotulo)}</span>
+            <span class="cf-regra-n">${n}</span>
+          </label>`;
+        }).join('')}
+      </div>
+    </div>`;
   }
 
   function selRegime(id, atual) {
@@ -119,11 +151,20 @@ function conferirMontar() {
       return;
     }
     saida().innerHTML = `
+      ${caixasDeRegra()}
+
+      <div class="cf-conf-regime">Conferindo como
+        ${selRegime('cf-reg-aud', E.regimeDe(st))}
+        <label class="cf-chk"><input type="checkbox" id="cf-conj-aud"${st.conjugada ? ' checked' : ''}> com folgas conjugadas</label>
+        <small>As regras de semana e de domingo mudam com o regime — se a escala foi feita em outro, troque aqui.</small>
+      </div>
+
       <div class="cf-resumo ${limpo ? 'bom' : 'ruim'}">
         <div class="stat"><span class="k">Mês</span><span class="v">${esc(m.month.label)}</span></div>
         <div class="stat"><span class="k">Colaboradores</span><span class="v">${n}</span></div>
         <div class="stat ${a.regras.erros ? 'bad' : ''}"><span class="k">Regras quebradas</span><span class="v">${a.regras.erros}</span></div>
         <div class="stat"><span class="k">Avisos</span><span class="v">${a.regras.avisos}</span></div>
+        ${a.regras.infos ? `<div class="stat"><span class="k">Para olhar</span><span class="v">${a.regras.infos}</span></div>` : ''}
         <div class="stat ${a.regras.pessoasComErro ? 'bad' : ''}"><span class="k">Pessoas com erro</span><span class="v">${a.regras.pessoasComErro}<small>de ${n}</small></span></div>
       </div>
 
@@ -134,6 +175,13 @@ function conferirMontar() {
       <p class="cf-veredito">${limpo
         ? 'Nenhuma regra quebrada. A escala passa na mesma conferência que o painel faz na que ele gera.'
         : `<b>${a.regras.pessoasComErro} de ${n} pessoas</b> estão com pelo menos uma regra quebrada.`}</p>
+
+      ${(() => {
+        const fora = E.REGRAS_CONFERE.filter((r) => !estado.regras.includes(r.id) && (a.porTipo[r.id] || 0) > 0);
+        const n = fora.reduce((x, r) => x + a.porTipo[r.id], 0);
+        return fora.length ? `<p class="cf-nota">Há <b>${n}</b> aviso(s) de regras que o senhor não marcou:
+          ${fora.map((r) => esc(r.rotulo) + ' (' + a.porTipo[r.id] + ')').join(' · ')}.</p>` : '';
+      })()}
 
       ${a.problemas.length ? `<div class="cf-lista">
         ${a.problemas.map((p) => `<div class="cf-pessoa">
@@ -154,6 +202,27 @@ function conferirMontar() {
         </div>
         <div id="cf-cmp"></div>
       </div>`;
+
+    saida().querySelectorAll('[data-regra]').forEach((cx) => cx.addEventListener('change', () => {
+      const id = cx.dataset.regra;
+      estado.regras = cx.checked
+        ? [...new Set([...estado.regras, id])]
+        : estado.regras.filter((x) => x !== id);
+      reauditar();
+    }));
+    const btTodas = $('#cf-todas'), btPoucas = $('#cf-poucas');
+    if (btTodas) btTodas.addEventListener('click', () => { estado.regras = E.REGRAS_CONFERE.map((r) => r.id); reauditar(); });
+    if (btPoucas) btPoucas.addEventListener('click', () => { estado.regras = E.REGRAS_PADRAO.slice(); reauditar(); });
+
+    const regAud = $('#cf-reg-aud'), conjAud = $('#cf-conj-aud');
+    const trocaRegime = () => {
+      const r = regAud.value;
+      const cabe = (E.REGIMES[r].folgasSemana || 0) >= 2;
+      estado.st = Object.assign(E.defaultSettings(), { regime: r, conjugada: cabe && conjAud.checked });
+      reauditar();
+    };
+    if (regAud) regAud.addEventListener('change', trocaRegime);
+    if (conjAud) conjAud.addEventListener('change', trocaRegime);
 
     const go = $('#cf-go');
     if (go) go.addEventListener('click', comparar);

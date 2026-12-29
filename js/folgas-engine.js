@@ -792,6 +792,48 @@
      fontes diferentes é um defeito esperando a hora. */
   const tetoDomingos = (st) => (equilibrada(st) ? TETO_DOM_EQ : 1);
 
+  /* ───────── O CATÁLOGO DAS REGRAS DA CONFERÊNCIA ─────────
+
+     Cada aviso do validador carrega um `tipo`, e é por ele que a tela
+     deixa escolher o que procurar. O motivo é de uso, não de código: a
+     conferência de uma escala real devolve centenas de linhas, e quem
+     confere está atrás de UMA coisa de cada vez. Mostrar tudo sempre é
+     o mesmo que não mostrar nada.
+
+     `padrao: true` é o que vem ligado — as regras que a operação
+     apontou como as que importam. O resto fica disponível, desligado. */
+  const REGRAS_CONFERE = [
+    { id: 'virada', rotulo: 'Virada do mês', padrao: true,
+      desc: 'A semana que atravessa a virada ficou com as folgas certas entre os dois meses' },
+    { id: 'sequencia', rotulo: 'Dias seguidos trabalhados', padrao: true,
+      desc: 'Mais de 7 dias seguidos sem folga' },
+    { id: 'coladas', rotulo: '3 folgas seguidas', padrao: true,
+      desc: 'Três ou mais folgas emendadas' },
+    { id: 'curso-fds', rotulo: 'Curso em fim de semana', padrao: true,
+      desc: 'Curso marcado em sábado ou domingo' },
+    { id: 'domingo-conta', rotulo: 'Quantos domingos de folga', padrao: true,
+      desc: 'Quem ficou fora do número de domingos que o regime dá como normal' },
+    { id: 'domingo-zero', rotulo: 'Sem nenhum domingo', padrao: true,
+      desc: 'Passou o mês inteiro sem um domingo de folga' },
+    { id: 'repetida', rotulo: 'Pessoa em duas abas', padrao: true,
+      desc: 'Mesma matrícula em mais de uma escala — recebe duas e pode cair em dois turnos' },
+    { id: 'domingo', rotulo: 'Domingos acima do limite', padrao: false,
+      desc: 'Mais domingos de folga do que o regime permite' },
+    { id: 'semana', rotulo: 'Cota da semana', padrao: false,
+      desc: 'Semana com mais ou menos folgas do que o regime pede' },
+    { id: 'piso', rotulo: 'Folgas do mês', padrao: false,
+      desc: 'Menos folgas no mês do que a carga horária exige' },
+    { id: 'ilha', rotulo: 'Ilha de folga', padrao: false,
+      desc: 'Um dia trabalhado sozinho entre duas folgas' },
+    { id: 'conjugada', rotulo: 'Folga conjugada', padrao: false,
+      desc: 'Quem ficou sem o par do mês, ou com pares demais' },
+    { id: 'historico', rotulo: 'Histórico do mês anterior', padrao: false,
+      desc: 'A planilha não trouxe os dias do mês anterior' },
+    { id: 'ch', rotulo: 'Carga horária desconhecida', padrao: false,
+      desc: 'Carga horária que não está na tabela CH da planilha' },
+  ];
+  const REGRAS_PADRAO = REGRAS_CONFERE.filter((r) => r.padrao).map((r) => r.id);
+
   /* ───────── QUEM RECEBE A FOLGA CONJUGADA ─────────
 
      A conjugada deixou de ser de todos. A planilha marca uma METADE do
@@ -1516,7 +1558,7 @@
         // sequência (inclui mês anterior)
         const pr = prevRun(e, st);
         let run = pr.run, maxSeen = 0, runStart = pr.run ? -pr.run : 0, worst = null;
-        if (!pr.found && e.prev.length) list.push({ lv: 'aviso', t: `Sem folga nos ${e.prev.length} dias do mês anterior — tratei como ${e.prev.length} dias trabalhados` });
+        if (!pr.found && e.prev.length) list.push({ tipo: 'historico', lv: 'aviso', t: `Sem folga nos ${e.prev.length} dias do mês anterior — tratei como ${e.prev.length} dias trabalhados` });
         let temFAnaSeq = false, faNaSeq = false;
         for (let d = 0; d < D; d++) {
           if (quebraSequencia(codes[d], st)) { run = 0; runStart = d + 1; faNaSeq = false; }
@@ -1529,14 +1571,14 @@
         if (maxSeen > st.maxRun) {
           const a = worst[0] < 0 ? 'desde o mês anterior' : `dia ${worst[0] + 1}`;
           const porFA = temFAnaSeq ? ' — a FA no meio (código antigo) não quebra a sequência' : '';
-          list.push({ lv: 'erro', t: `${maxSeen} dias seguidos sem folga (${a} até o dia ${worst[1] + 1})${porFA}` });
+          list.push({ tipo: 'sequencia', lv: 'erro', t: `${maxSeen} dias seguidos sem folga (${a} até o dia ${worst[1] + 1})${porFA}` });
         }
         /* O piso, e não o ideal. No 5x2 a semana que atravessa a virada
            pode fechar com uma folga só, com a outra caindo no mês
            seguinte; cobrar o ideal aqui acusaria falta onde a regra
            permite. Fora do 5x2 os dois números são o mesmo. */
         const piso = e.req.requiredMin != null ? e.req.requiredMin : e.req.required;
-        if (!allL && counted < piso) list.push({ lv: 'erro', t: `Faltam ${piso - counted} folga(s): tem ${counted} de ${piso}` });
+        if (!allL && counted < piso) list.push({ tipo: 'piso', lv: 'erro', t: `Faltam ${piso - counted} folga(s): tem ${counted} de ${piso}` });
 
         /* Cota semanal do 5x2: 2 folgas em cada semana de segunda a
            domingo. O total do mês não diz nada sobre isso — 4 numa semana e
@@ -1559,10 +1601,10 @@
             if (sm.aberta) {
               const falta = alvo - n;
               if (n < (e.req.minimos ? e.req.minimos[i] : 1)) {
-                list.push({ lv: 'erro', t: `Semana da virada (${faixa}) sem folga nenhuma — `
+                list.push({ tipo: 'virada', lv: 'erro', t: `Semana da virada (${faixa}) sem folga nenhuma — `
                   + 'ela precisa de pelo menos uma dentro deste mês' });
               } else if (falta > 0) {
-                list.push({ lv: 'info', t: `Semana da virada (${faixa}) com ${n} folga(s) de ${alvo}: `
+                list.push({ tipo: 'virada', lv: 'info', t: `Semana da virada (${faixa}) com ${n} folga(s) de ${alvo}: `
                   + `${falta} precisa(m) cair nos primeiros dias do mês seguinte, para fechar a semana de segunda a domingo` });
               }
               return;
@@ -1570,10 +1612,10 @@
             if (sm.antes && alvo < e.req.porSemana) {
               // A semana da virada já entrou devendo: o mês anterior é que
               // não entregou a parte dele, e aqui não cabe mais.
-              list.push({ lv: 'aviso', t: `Semana da virada (${faixa}) com ${n} folga(s) de ${alvo} — `
+              list.push({ tipo: 'virada', lv: 'aviso', t: `Semana da virada (${faixa}) com ${n} folga(s) de ${alvo} — `
                 + `${sm.antes} dia(s) dessa semana ficaram no mês anterior; confira lá` });
             } else {
-              list.push({ lv: 'erro', t: `Semana ${i + 1} (${faixa}) com ${n} folga(s) — o 5x2 pede ${alvo}` });
+              list.push({ tipo: 'semana', lv: 'erro', t: `Semana ${i + 1} (${faixa}) com ${n} folga(s) — o 5x2 pede ${alvo}` });
             }
           });
         }
@@ -1593,7 +1635,7 @@
           if (piorF >= 3) {
             const quais = [];
             for (let d = ondeF[0]; d <= ondeF[1]; d++) quais.push(`${d + 1} (${DOW[dow[d]]}, ${codes[d]})`);
-            list.push({ lv: 'erro', t: `${piorF} folgas seguidas — dias ${quais.join(', ')}. O limite é 2` });
+            list.push({ tipo: 'coladas', lv: 'erro', t: `${piorF} folgas seguidas — dias ${quais.join(', ')}. O limite é 2` });
           }
         }
         // Domingo de folga: exatamente um por mês. Férias (L) não entram —
@@ -1601,7 +1643,11 @@
         const sunDays = codes.map((c, d) => (dow[d] === 0 && (c === 'F' || c === 'AF' || c === 'CH') ? d : -1)).filter((d) => d >= 0);
         const sunOff = sunDays.length > 0;
         const sunBlocked = codes.every((c, d) => dow[d] !== 0 || (c && c !== 'F' && c !== 'AF' && c !== 'CH'));
-        if (!sunOff && !allL) list.push(sunBlocked ? { lv: 'info', t: 'Nenhum domingo livre (férias/curso em todos)' } : { lv: 'erro', t: 'Sem domingo de folga no mês' });
+        if (!sunOff && !allL) {
+          list.push(sunBlocked
+            ? { tipo: 'domingo-zero', lv: 'info', t: 'Nenhum domingo livre (férias/curso em todos)' }
+            : { tipo: 'domingo-zero', lv: 'erro', t: 'Sem domingo de folga no mês' });
+        }
         const tetoDom = tetoDomingos(st);
         if (sunDays.length > tetoDom) {
           const quais = sunDays.map((d) => d + 1).join(', ');
@@ -1609,7 +1655,7 @@
           const origem = fixos === sunDays.length ? ' — todos já vinham na planilha, ajuste no Excel'
             : fixos ? ' — ' + fixos + ' já vinha na planilha' : '';
           const certo = tetoDom === 1 ? 'o certo é 1 por mês' : `o limite deste regime é ${tetoDom} por mês`;
-          list.push({ lv: 'erro', t: `${sunDays.length} domingos de folga (dias ${quais}) — ${certo}${origem}` });
+          list.push({ tipo: 'domingo', lv: 'erro', t: `${sunDays.length} domingos de folga (dias ${quais}) — ${certo}${origem}` });
         }
         /* A folga conjugada: duas folgas coladas DENTRO da mesma semana.
 
@@ -1631,10 +1677,10 @@
             const temEspaco = codes.some((c, d) => d + 1 < D && dow[d] !== 0
               && !e.fixed[d] && !e.manual[d] && !e.fixed[d + 1] && !e.manual[d + 1]);
             list.push(temEspaco
-              ? { lv: 'aviso', t: 'Sem folga conjugada no mês — nenhuma semana coube com as duas juntas' }
-              : { lv: 'info', t: 'Sem espaço para a folga conjugada (férias, curso ou afastamento)' });
+              ? { tipo: 'conjugada', lv: 'aviso', t: 'Sem folga conjugada no mês — nenhuma semana coube com as duas juntas' }
+              : { tipo: 'conjugada', lv: 'info', t: 'Sem espaço para a folga conjugada (férias, curso ou afastamento)' });
           } else if (pares.length > 1) {
-            list.push({ lv: 'aviso', t: `${pares.length} semanas com folgas conjugadas — o combinado é 1 por mês` });
+            list.push({ tipo: 'conjugada', lv: 'aviso', t: `${pares.length} pares de folgas coladas — o combinado é 1 por mês` });
           }
         }
         /* A ILHA: folga, UM dia trabalhado, folga.
@@ -1670,18 +1716,67 @@
              some o fim de semana inteiro de quem emenda. A de meio de
              semana fica em aviso — incomoda menos e nem sempre é descuido. */
           if (fds.length) {
-            list.push({ lv: 'erro',
+            list.push({ tipo: 'ilha', lv: 'erro',
               t: `${fds.length === 1 ? 'Dia de fim de semana trabalhado sozinho entre duas folgas'
                 : `${fds.length} dias de fim de semana trabalhados sozinhos entre duas folgas`}`
                 + `: ${lista1(fds)} — é onde mais falta gente no posto` });
           }
           if (meio.length) {
-            list.push({ lv: 'aviso',
+            list.push({ tipo: 'ilha', lv: 'aviso',
               t: `${meio.length === 1 ? 'Dia trabalhado sozinho entre duas folgas'
                 : `${meio.length} dias trabalhados sozinhos entre duas folgas`}: ${lista1(meio)}` });
           }
         }
-        if (!e.req.known) list.push({ lv: 'info', t: `Carga horária ${e.ch ?? '—'} não está na tabela CH; usei ${e.req.required} folgas` });
+        /* CURSO EM FIM DE SEMANA.
+
+           Curso marcado em sábado ou domingo custa caro duas vezes: o
+           dia é o de menos gente no posto, e quem faz o curso perde o
+           fim de semana sem receber folga por isso. Quase sempre é
+           descuido de quem lançou, não decisão. */
+        {
+          /* O ajudante de listagem é redeclarado aqui de propósito: o do
+             bloco da ilha morre com aquele bloco, e usá-lo daqui dava
+             ReferenceError só quando havia curso na planilha — erro que
+             passa por qualquer teste rodado sem curso. */
+          const diaECoisa = (ds) => ds.map((d) => `${d + 1} (${DIA_SEM[dow[d]]})`).join(', ');
+          const fds = [];
+          for (let d = 0; d < D; d++) {
+            if (dow[d] !== 0 && dow[d] !== 6) continue;
+            const c = String(eff(e, d) || '').trim().toUpperCase();
+            if (c === 'CH') fds.push(d);
+          }
+          if (fds.length) {
+            list.push({ tipo: 'curso-fds', lv: 'aviso',
+              t: `${fds.length} dia(s) de curso em fim de semana: ${diaECoisa(fds)}`
+                + ' — é quando há menos gente no posto, e o colaborador perde o fim de semana' });
+          }
+        }
+
+        /* QUANTOS DOMINGOS, dito em voz alta.
+
+           O erro já existe para quem passa do teto. Isto é outra coisa:
+           é mostrar quem ficou com UM domingo e quem ficou com TRÊS,
+           mesmo quando o regime permite, porque é aí que nasce a
+           reclamação de "fulano folgou três domingos e eu um". Fica em
+           info: não é regra quebrada, é o que o senhor quer enxergar. */
+        if (!allL && sunDays.length <= tetoDom) {
+          /* Zero domingos JÁ é cobrado acima, como erro — eu havia
+             acrescentado uma segunda regra para isso sem procurar
+             direito, e a mesma pessoa saía com dois avisos dizendo a
+             mesma coisa. Aqui fica só o que faltava mesmo: quem está
+             dentro do permitido, porém fora do que o regime dá como
+             normal. */
+          if (sunDays.length && sunDays.length !== tetoDom) {
+            /* Dentro do permitido, mas fora do que o regime dá como
+               normal. Não é regra quebrada: é o que faz um colaborador
+               perguntar por que o colega folgou dois domingos e ele um. */
+            list.push({ tipo: 'domingo-conta', lv: 'info',
+              t: `${sunDays.length} domingo(s) de folga (dias ${sunDays.map((d) => d + 1).join(', ')})`
+                + ` — neste regime o comum são ${tetoDom}` });
+          }
+        }
+
+        if (!e.req.known) list.push({ tipo: 'ch', lv: 'info', t: `Carga horária ${e.ch ?? '—'} não está na tabela CH; usei ${e.req.required} folgas` });
         const hours = e.req.maxH != null ? (e.ch - e.req.jorn * counted) : null;
         e.stat = { counted, offs, required: e.req.required, maxRun: maxSeen, sunOff, sun: sunDays.length,
           fa: pares.length, conjugadas: pares.length, faLegado: faDays.length,
@@ -1847,10 +1942,10 @@
     const repetidos = [];
     let erros = 0;
 
-    const anota = (lista, texto) => {
+    const anota = (lista, texto, tipo) => {
       for (const o of lista) {
         o.e.issues = o.e.issues || [];
-        o.e.issues.push({ lv: 'erro', t: texto });
+        o.e.issues.push({ tipo: tipo || 'repetida', lv: 'erro', t: texto });
       }
       erros += lista.length;
     };
@@ -2357,7 +2452,8 @@
   const api = { loadWorkbook, buildModel, generate, validate, groupTSV, buildXlsx, defaultSettings, kind, quebraSequencia, eff, colName, DOW, MESES,
     loadCursos, indexarCursos, aplicarCursos, limparCursos, matNum, dataCurso, patchWorkbook,
     REGIMES, REGIME_PADRAO, regimeDe, equilibrada, PESO_DOM, pesoDoDia, tetoDomingos,
-    recebeConjugada, grupoDaVez, grupoDe, contagemConjugada, GRUPOS_CONJ, requirement, serialToDate, marcarRepetidos, chaveNome,
+    recebeConjugada, grupoDaVez, grupoDe, contagemConjugada, GRUPOS_CONJ,
+    REGRAS_CONFERE, REGRAS_PADRAO, requirement, serialToDate, marcarRepetidos, chaveNome,
     aplicarAniversarios, diaMes, acharColunaAniversario, finalizarXlsx,
     /* O leitor e o escritor de zip saem daqui porque o otimizador de
        distribuição precisa fazer cirurgia no mesmo tipo de arquivo, e
