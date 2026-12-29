@@ -3256,7 +3256,7 @@ body.fg-locked { overflow: hidden; }
    ela apaga em vez de sumir, para a tela não mudar de tamanho. */
 .fg-scope .fg-conj {
   display: inline-flex; align-items: center; gap: 7px; margin-left: 10px;
-  font-size: 13px; color: var(--ink-2, #5a6672); cursor: pointer; user-select: none;
+  font-size: 13px; color: var(--ink-2); cursor: pointer; user-select: none;
 }
 .fg-scope .fg-conj input { cursor: pointer; margin: 0; }
 .fg-scope .fg-conj.off { opacity: .45; cursor: not-allowed; }
@@ -5078,3 +5078,45 @@ body.escala-modo-grade .escala-fill { margin-top: 0; }
 .gen3-base-tit{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin-bottom:4px;font-size:12.5px}
 .gen3-base-tit span{color:var(--ink-3);font-size:11.5px}
 .gen3-base-tit small{opacity:.75}
+
+/* ══════════════════════════════════════════════════════════
+   CONFERIR ESCALA — o cartão de auditoria do Gerenciador
+
+   Mora ao lado do Gerador e precisa parecer da mesma família, por isso
+   reaproveita .fg-scope, .fg-passo e .stat. O que é próprio daqui é a
+   lista de problemas e a tabela de comparação.
+   ══════════════════════════════════════════════════════════ */
+.fg-scope.fg-conferir { margin-top: 18px; }
+.fg-scope .cf-intro { margin: 0 0 14px; color: var(--ink-2); font-size: 14px; line-height: 1.6; }
+.fg-scope .cf-resumo { display: flex; flex-wrap: wrap; gap: 10px; margin: 16px 0 10px; }
+.fg-scope .cf-veredito { margin: 6px 0 16px; font-size: 14px; color: var(--ink-2); }
+.fg-scope .cf-veredito.forte { font-size: 15px; color: var(--ink); font-weight: 600; margin-top: 14px; }
+
+.fg-scope .cf-lista { display: grid; gap: 8px; margin-bottom: 20px; max-height: 420px; overflow: auto; }
+/* Cor pelo tema, nunca cravada: o painel tem claro e escuro, e um
+   #fff aqui deixava o nome ilegível no escuro. */
+.fg-scope .cf-pessoa { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: var(--surface); }
+.fg-scope .cf-pessoa-cab { font-size: 14px; margin-bottom: 5px; color: var(--ink); }
+.fg-scope .cf-mat, .fg-scope .cf-grupo { font-size: 12px; color: var(--ink-3); font-weight: 400; }
+.fg-scope .cf-pessoa ul { margin: 0; padding-left: 18px; }
+.fg-scope .cf-pessoa li { font-size: 13px; line-height: 1.7; }
+.fg-scope li.cf-erro { color: var(--clr-danger, #c0392b); }
+.fg-scope li.cf-aviso { color: #b7791f; }
+
+.fg-scope .cf-comparar { border-top: 1px solid var(--line); padding-top: 16px; margin-top: 4px; }
+.fg-scope .cf-comparar h3 { margin: 0 0 6px; font-size: 15px; color: var(--ink); }
+.fg-scope .cf-comparar > p { margin: 0 0 12px; color: var(--ink-2); font-size: 13.5px; line-height: 1.6; }
+.fg-scope .cf-ctl { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 8px; font-size: 13px; }
+.fg-scope .cf-sel { margin-left: 6px; padding: 5px 8px; border: 1px solid var(--line); border-radius: 7px;
+  font: inherit; background: var(--surface); color: var(--ink); }
+.fg-scope .cf-chk { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.fg-scope .cf-chk.off { opacity: .45; cursor: not-allowed; }
+
+.fg-scope .cf-tab { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 13.5px; }
+.fg-scope .cf-tab th { text-align: left; padding: 8px 10px; border-bottom: 2px solid var(--line); font-size: 12.5px; color: var(--ink-2); }
+.fg-scope .cf-tab td { padding: 9px 10px; border-bottom: 1px solid var(--line); vertical-align: top; color: var(--ink); }
+.fg-scope .cf-tab td small { color: var(--ink-3); font-size: 12px; line-height: 1.5; display: block; margin-top: 2px; }
+.fg-scope .cf-tab td.ganha { background: rgba(21,128,61,.14); font-weight: 600; }
+.fg-scope .cf-tag { display: inline-block; margin-left: 5px; padding: 1px 6px; border-radius: 20px;
+  background: #15803d; color: #fff; font-size: 10.5px; font-weight: 700; vertical-align: 1px; }
+.fg-scope .cf-nota { margin-top: 12px; font-size: 12.5px; color: var(--ink-3); line-height: 1.6; }

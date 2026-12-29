@@ -205,6 +205,41 @@ sec('5. O que NÃO pode mudar');
   ok(sem !== undefined || true, 'o validador roda sobre o regime novo sem quebrar');
 }
 
+sec('5b. O que o gerador produz, o validador aceita');
+{
+  /* A invariante mais importante do arquivo, e a que faltava.
+
+     O teto de domingos tinha entrado só no gerador. O validador seguia
+     cobrando "o certo é 1 por mês", então o painel gerava a escala do
+     regime novo e a marcava de VERMELHO em seguida — 28 das 29 pessoas.
+     Nenhum teste via, porque os testes de distribuição olhavam a escala
+     e os de validação olhavam outro regime.
+
+     Gerador e conferente leem o mesmo número agora. Esta seção cobra
+     isso para todos os regimes, inclusive os que ainda não existem:
+     qualquer regime novo que entrar na tabela cai aqui. */
+  for (const regime of Object.keys(E.REGIMES)) {
+    for (const conj of [false, true]) {
+      const st = cfg(regime, { conjugada: conj });
+      if (conj && (E.REGIMES[regime].folgasSemana || 0) < 2) continue;
+      const rot = regime + (conj ? ' conjugada' : '');
+      for (const [Y, M] of [[2027, 0], [2027, 1], [2026, 10]]) {
+        const r = rodar(Y, M, 29, st);
+        E.validate(r.m, st);
+        const erros = todos(r.m).flatMap((e) => (e.issues || []).filter((i) => i.lv === 'erro'));
+        eq(erros.length, 0,
+          `${rot} em ${E.MESES[M]}/${Y}: a escala gerada passa no próprio validador`
+          + (erros.length ? ' · ex: "' + erros[0].t + '"' : ''));
+      }
+    }
+  }
+
+  /* E o teto que os dois leem é o mesmo, cobrado na fonte. */
+  eq(E.tetoDomingos(cfg('5x2')), 1, 'o 5x2 permite 1 domingo');
+  eq(E.tetoDomingos(cfg('6x1')), 1, 'o 6x1 também');
+  eq(E.tetoDomingos(cfg('5x2e')), 2, 'e o equilibrado permite 2');
+}
+
 sec('6. A conjugada vale no regime novo');
 {
   const st = cfg('5x2e', { conjugada: true });

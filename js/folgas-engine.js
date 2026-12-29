@@ -673,6 +673,16 @@
      diferente, dia a dia, e nenhum teste de distribuição percebia. */
   const pesoDoDia = (st, diaDaSemana) =>
     (equilibrada(st) && diaDaSemana === 0 ? PESO_DOM : 1);
+
+  /* Quantos domingos de folga o mês comporta, por pessoa.
+
+     Mora aqui porque DOIS lugares precisam do mesmo número: o gerador,
+     que decide, e o validador, que confere. Quando o teto do regime
+     equilibrado entrou, só o gerador soube — e o painel passou a gerar
+     escala com 2 domingos e a marcá-la de vermelho em seguida, em 28
+     das 29 pessoas. Um número que o gerador e o conferente leem de
+     fontes diferentes é um defeito esperando a hora. */
+  const tetoDomingos = (st) => (equilibrada(st) ? TETO_DOM_EQ : 1);
   const REGIME_PADRAO = '6x1';
   const regimeDe = (st) => (st && REGIMES[st.regime] ? st.regime : REGIME_PADRAO);
 
@@ -1058,7 +1068,7 @@
          absorvente e o domingo seguinte sairia de graça — foi o mesmo
          erro que o comentário do SUN2PEN já registra. */
       const equi = equilibrada(st);
-      const TETO_DOM = equi ? TETO_DOM_EQ : 1;
+      const TETO_DOM = tetoDomingos(st);
       const NS = TETO_DOM + 1;
       const S = R * (Kc + 1) * NS * 3 * COTA;
       const idx = (run, k, s, fr, w) => ((((run * (Kc + 1) + k) * NS + s) * 3 + fr) * COTA) + (w || 0);
@@ -1426,12 +1436,14 @@
         const sunOff = sunDays.length > 0;
         const sunBlocked = codes.every((c, d) => dow[d] !== 0 || (c && c !== 'F' && c !== 'AF' && c !== 'CH'));
         if (!sunOff && !allL) list.push(sunBlocked ? { lv: 'info', t: 'Nenhum domingo livre (férias/curso em todos)' } : { lv: 'erro', t: 'Sem domingo de folga no mês' });
-        if (sunDays.length > 1) {
+        const tetoDom = tetoDomingos(st);
+        if (sunDays.length > tetoDom) {
           const quais = sunDays.map((d) => d + 1).join(', ');
           const fixos = sunDays.filter((d) => e.fixed[d]).length;
           const origem = fixos === sunDays.length ? ' — todos já vinham na planilha, ajuste no Excel'
             : fixos ? ' — ' + fixos + ' já vinha na planilha' : '';
-          list.push({ lv: 'erro', t: `${sunDays.length} domingos de folga (dias ${quais}) — o certo é 1 por mês${origem}` });
+          const certo = tetoDom === 1 ? 'o certo é 1 por mês' : `o limite deste regime é ${tetoDom} por mês`;
+          list.push({ lv: 'erro', t: `${sunDays.length} domingos de folga (dias ${quais}) — ${certo}${origem}` });
         }
         /* A folga conjugada: duas folgas coladas DENTRO da mesma semana.
 
@@ -2141,7 +2153,7 @@
 
   const api = { loadWorkbook, buildModel, generate, validate, groupTSV, buildXlsx, defaultSettings, kind, quebraSequencia, eff, colName, DOW, MESES,
     loadCursos, indexarCursos, aplicarCursos, limparCursos, matNum, dataCurso, patchWorkbook,
-    REGIMES, REGIME_PADRAO, regimeDe, equilibrada, PESO_DOM, pesoDoDia, requirement, serialToDate, marcarRepetidos, chaveNome,
+    REGIMES, REGIME_PADRAO, regimeDe, equilibrada, PESO_DOM, pesoDoDia, tetoDomingos, requirement, serialToDate, marcarRepetidos, chaveNome,
     aplicarAniversarios, diaMes, acharColunaAniversario, finalizarXlsx,
     /* O leitor e o escritor de zip saem daqui porque o otimizador de
        distribuição precisa fazer cirurgia no mesmo tipo de arquivo, e

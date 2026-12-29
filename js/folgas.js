@@ -42,7 +42,8 @@ function pageFolgas(el) {
       </div>
     </div>
     <div id="fg-modelos"></div>
-    <div id="fg-launcher"></div>`;
+    <div id="fg-launcher"></div>
+    <div id="fg-conferir"></div>`;
 
   document.getElementById('fg-modelos').innerHTML = fgmBlocoHTML();
   document.getElementById('fg-launcher').innerHTML = folgasLauncherHTML({
@@ -51,6 +52,15 @@ function pageFolgas(el) {
   });
   folgasLauncherMontar();
   fgmMontar();
+  /* O conferente é um cartão à parte, e de propósito: ele não gera nada,
+     não mexe no que o Gerenciador carregou e responde a outra pergunta —
+     "a escala que me mandaram está legal?". Se não estiver carregado na
+     página, o Gerenciador continua funcionando sem ele. */
+  const cf = document.getElementById('fg-conferir');
+  if (cf && typeof conferirCardHTML === 'function') {
+    cf.innerHTML = conferirCardHTML();
+    conferirMontar();
+  }
 }
 
 /* ---------------------------------------------------------- cartão da aba */
