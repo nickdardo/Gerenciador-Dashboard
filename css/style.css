@@ -5120,3 +5120,19 @@ body.escala-modo-grade .escala-fill { margin-top: 0; }
 .fg-scope .cf-tag { display: inline-block; margin-left: 5px; padding: 1px 6px; border-radius: 20px;
   background: #15803d; color: #fff; font-size: 10.5px; font-weight: 700; vertical-align: 1px; }
 .fg-scope .cf-nota { margin-top: 12px; font-size: 12.5px; color: var(--ink-3); line-height: 1.6; }
+
+/* O nome volta a ser botão: clicar troca a pessoa de metade no rodízio
+   da folga conjugada. Ele some quando a chave está desligada — botão que
+   não faz nada é pior do que nenhum, que foi a razão de ele ter virado
+   texto quando a conjugada passou a valer para todos. */
+.fg-scope .nm-btn{display:block;width:100%;text-align:left;border:0;background:none;padding:0;
+  font:500 12.5px/1.25 inherit;color:var(--ink);cursor:pointer;overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap;border-radius:4px}
+.fg-scope .nm-btn:hover{background:var(--surface-2)}
+.fg-scope .nm-btn:focus-visible{outline:2px solid var(--petrol);outline-offset:1px}
+.fg-scope .nm-btn.ouro{color:var(--gold);font-weight:700;text-shadow:0 0 1px var(--gold-soft)}
+.fg-scope .nm-btn.ouro:hover{background:var(--gold-soft)}
+/* A linha que diz qual metade recebe a conjugada neste mês. Fica ao lado
+   da chave porque é a resposta imediata a "ligado para quem?". */
+.fg-scope .fg-conj-meia{margin-left:8px;font-size:12px;color:var(--ink-3)}
+.fg-scope .fg-conj-meia.alerta{color:var(--gold);font-weight:600}

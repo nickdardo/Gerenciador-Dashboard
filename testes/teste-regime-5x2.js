@@ -230,7 +230,13 @@ sec('5. A folga conjugada é justamente onde o três aparecia');
      Esta seção media o mesmo risco quando o par era o FA do domingo.
      Agora o par são dois F, escolhidos pelo painel dentro de uma semana,
      e o risco é o mesmo — por isso o teste ficou, trocando o gatilho. */
-  const st = cfg('5x2'); st.conjugada = true;
+  /* A conjugada deixou de ser de todos: a planilha marca uma metade do
+     quadro e o mês decide qual das duas recebe. Para seguir medindo o
+     que esta seção mede — o efeito da conjugada em si, e não o do
+     rodízio —, ela é fixada em "todos", que é o comportamento que valia
+     quando estes números foram levantados. A regra por metade tem o seu
+     próprio arquivo, teste-conjugada-metade.js. */
+  const st = cfg('5x2'); st.conjugada = true; st.conjugadaGrupo = 'todos';
   const m = mkModel(2026, 10, Array.from({ length: 20 }, () => mkEmp(30)));
   E.generate(m, st, { passes: 4 });
   E.validate(m, st);
@@ -600,7 +606,13 @@ sec('15. A folga conjugada: duas folgas juntas, uma vez no mês');
   E.validate(semPar, stSem);
 
   const comPar = mkModel(2027, 0, pessoas());
-  const stCom = cfg('5x2'); stCom.conjugada = true;
+  /* A conjugada deixou de ser de todos: a planilha marca uma metade do
+     quadro e o mês decide qual das duas recebe. Para seguir medindo o
+     que esta seção mede — o efeito da conjugada em si, e não o do
+     rodízio —, ela é fixada em "todos", que é o comportamento que valia
+     quando estes números foram levantados. A regra por metade tem o seu
+     próprio arquivo, teste-conjugada-metade.js. */
+  const stCom = cfg('5x2'); stCom.conjugada = true; stCom.conjugadaGrupo = 'todos';
   E.generate(comPar, stCom, { passes: 4 });
   E.validate(comPar, stCom);
 
@@ -709,7 +721,13 @@ sec('15b. FA antigo continua valendo como folga');
   fixed[8] = 'F'; fixed[9] = 'FA';                    // sábado 9 e domingo 10 de janeiro/2027
   const e = mkEmp(D, { ch: 180, fixed, name: 'VEM DE PLANILHA ANTIGA' });
   const m = mkModel(2027, 0, [e]);
-  const st = cfg('5x2'); st.conjugada = true;
+  /* A conjugada deixou de ser de todos: a planilha marca uma metade do
+     quadro e o mês decide qual das duas recebe. Para seguir medindo o
+     que esta seção mede — o efeito da conjugada em si, e não o do
+     rodízio —, ela é fixada em "todos", que é o comportamento que valia
+     quando estes números foram levantados. A regra por metade tem o seu
+     próprio arquivo, teste-conjugada-metade.js. */
+  const st = cfg('5x2'); st.conjugada = true; st.conjugadaGrupo = 'todos';
   E.generate(m, st, { passes: 4 });
   E.validate(m, st);
   const c = codigos(m, e);

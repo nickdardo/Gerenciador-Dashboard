@@ -264,6 +264,7 @@ function folgasOverlayHTML() {
         title="Em uma semana do mês as duas folgas saem juntas, no par de dias que o painel achar melhor">
         <input type="checkbox" id="fg-conj"> <span>Folgas conjugadas</span>
       </label>
+      <span class="fg-conj-meia" id="fg-conj-meia"></span>
       <span class="fg-barmeta" id="fg-file-name"></span>
       <div class="fg-actions">
         <button class="fg-btn" id="fg-btn-regen" type="button" disabled>Gerar de novo</button>
@@ -504,6 +505,32 @@ function folgasMontar() {
       const rot = E.REGIMES[atual].rotulo;
       olho.textContent = `Escala ${rot}${cabe && S.st.conjugada ? ' · folgas conjugadas' : ''} · distribuição automática`;
     }
+    sincronizarMeia();
+  }
+
+  /* Quantos recebem a conjugada NESTE mês, e quando vem a vez dos
+     outros. Sem isso, uma chave ligada que atende zero pessoa fica
+     indistinguível de uma chave desligada — e o usuário iria procurar
+     defeito no gerador. */
+  function sincronizarMeia() {
+    const el = $('#fg-conj-meia'); if (!el) return;
+    if (!S.st.conjugada || !conjugadaCabe() || !S.model) { el.textContent = ''; el.className = 'fg-conj-meia'; return; }
+    const c = E.contagemConjugada(S.model, S.st);
+    const prox = E.MESES[(S.model.month.month + 1) % 12];
+    if (c.naVez === 0) {
+      el.className = 'fg-conj-meia alerta';
+      el.textContent = `metade ${c.vez} está vazia — ninguém recebe conjugada neste mês. Clique nos nomes para marcar.`;
+      return;
+    }
+    /* De onde veio a marcação, porque muda o que o usuário deve editar:
+       se veio da cor do nome, mexer na coluna não adianta, e vice-versa. */
+    const origens = [...new Set((S.model.sheets || []).map((x) => x.marcacao).filter(Boolean))];
+    const comoRot = origens.length !== 1 ? ''
+      : origens[0] === 'cor' ? ' · lido do nome dourado na planilha'
+      : origens[0] === 'coluna' ? ' · lido da coluna FOLGA CONJUGADA'
+      : ' · nenhum nome marcado na planilha';
+    el.className = 'fg-conj-meia';
+    el.textContent = `metade ${c.vez} · ${c.naVez} de ${c.total} pessoas neste mês · em ${prox} vai para os outros ${c.vez === 'A' ? c.grupoB : c.grupoA}${comoRot}`;
   }
 
   /* Guarda as duas escolhas. O valor antigo '5x2c' ainda está no
@@ -603,7 +630,11 @@ function folgasMontar() {
        a coluna mostraria um ponto para a escala inteira. Agora ela
        responde pela conjugada, e só quando ela foi pedida: fora disso
        não há o que conferir. */
+    /* O ✗ só vale para quem está na metade da vez. Para os outros a
+       conjugada não é devida neste mês, e um ✗ ali seria o painel
+       acusando a própria regra em metade do quadro. */
     const conj = !S.st.conjugada ? '<span class="dash">·</span>'
+      : !E.recebeConjugada(e, S.st, S.model.month) ? '<span class="dash" title="Fora da metade da vez neste mês">·</span>'
       : s.allL ? '<span class="dash">—</span>'
       : s.conjugadas ? '<span class="tick">✓</span>' : '<span class="cross">✗</span>';
     const seqCls = s.maxRun > S.st.maxRun ? 'cross' : '';
@@ -639,7 +670,11 @@ function folgasMontar() {
         g.emps.forEach((e, ei) => {
           const key = `${S.tab}|${bi}|${gi}|${ei}`;
           html += `<tr id="r-${esc(key.replace(/\|/g, '-'))}"><td class="mat">${e.mat ?? ''}</td>
-            <td class="nm"><span class="nm-txt">${esc(e.name)}</span>
+            <td class="nm">${S.st.conjugada
+              ? `<button type="button" class="nm-btn${e.gold ? ' ouro' : ''}" data-k="${esc(key)}"
+                   title="${e.gold ? 'Metade A — clique para passar para a B' : 'Metade B — clique para passar para a A'}"
+                   >${esc(e.name)}</button>`
+              : `<span class="nm-txt">${esc(e.name)}</span>`}
             ${e.entrada ? `<span class="hr">${e.entrada}–${e.saida}${e.ch ? ' · ' + e.ch + 'h' : ''}</span>` : ''}</td>`;
           e.prev.forEach((c, i) => { html += `<td class="pv ${i === 0 ? 'first' : ''}"><span class="${codeClass(c)}">${esc(c)}</span></td>`; });
           html += `<td class="gap"></td>`;
@@ -820,6 +855,7 @@ function folgasMontar() {
     $('#fg-btn-dl').hidden = !S.wb;
     renderSummary(); if (!has) return;
     renderTabs(); renderSheet(); renderIssues(); renderUnknown(); renderCursos(); renderAniv(); renderPlano();
+    sincronizarMeia();   // a metade da vez depende do modelo, que só existe depois de carregar
   }
 
   // Editar um dia mexe em: a célula, as 5 colunas de conferência da linha e o
@@ -1178,6 +1214,27 @@ function folgasMontar() {
   });
 
   $('#fg-sheet').addEventListener('click', (ev) => {
+    /* Clicar no nome troca a pessoa de metade no rodízio da conjugada.
+       Regera na hora: a metade muda quem tem direito ao par, e deixar a
+       tela mostrando a distribuição antiga faria o clique parecer que
+       não fez nada. */
+    const nb = ev.target.closest('.nm-btn');
+    if (nb) {
+      const { e } = findEmp(nb.dataset.k);
+      e.gold = !e.gold;
+      const c0 = E.contagemConjugada(S.model, S.st);
+      /* Quando a aba era marcada pela COR, o clique muda a marcação
+         para a coluna — a exportação grava X ali, e a coluna manda na
+         leitura seguinte. A planilha continuará com o nome pintado como
+         estava, então vale dizer, senão a cor e a regra divergem sem
+         ninguém perceber. */
+      const veioDaCor = (S.model.sheets || []).some((x) => x.marcacao === 'cor');
+      toast(`${e.name} passou para a metade ${E.grupoDe(e)}. `
+        + `Neste mês a conjugada é da metade ${c0.vez}: ${c0.naVez} de ${c0.total} pessoas.`
+        + (veioDaCor ? ' Ao baixar, a marcação vai para a coluna FOLGA CONJUGADA — a partir daí é ela que vale, não a cor do nome.' : ''), 6000);
+      regenerate();
+      return;
+    }
     const c = ev.target.closest('[data-cell]');
     if (c) {
       const parts = c.dataset.cell.split('|'); const d = +parts.pop();

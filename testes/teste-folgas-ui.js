@@ -394,6 +394,41 @@ function paginaDeTeste() {
       'e o 5x2 comum também aceita a conjugada');
   }
 
+  sec('7f. O nome volta a ser botão: a metade do rodízio da conjugada');
+  {
+    /* O nome era texto desde que a conjugada passou a valer para todos
+       — botão que não faz nada é pior do que nenhum. Com a regra por
+       metade ele volta a decidir algo, e some de novo quando a chave
+       está desligada. */
+    const cx = await page.$('#fg-conj');
+    if (cx) await cx.uncheck();
+    await page.waitForTimeout(250);
+    eq(await page.evaluate(() => document.querySelectorAll('.nm-btn').length), 0,
+      'com a conjugada desligada o nome é texto, sem botão');
+    eq(await page.evaluate(() => (document.querySelector('#fg-conj-meia') || {}).textContent || ''), '',
+      'e a linha da metade fica calada');
+
+    if (cx) await cx.check();
+    await page.waitForTimeout(400);
+    const n = await page.evaluate(() => document.querySelectorAll('.nm-btn').length);
+    ok(n > 0, `ligando a chave, os ${n} nomes viram botão`);
+    const ouro = await page.evaluate(() => document.querySelectorAll('.nm-btn.ouro').length);
+    ok(ouro > 0 && ouro < n, `e parte deles sai dourada — a metade A (${ouro} de ${n})`);
+
+    const linha = await page.evaluate(() => (document.querySelector('#fg-conj-meia') || {}).textContent || '');
+    ok(/metade [AB]/.test(linha), 'a linha diz qual metade recebe neste mês · ' + linha);
+    ok(/de \d+ pessoas/.test(linha), 'e quantas pessoas são');
+    ok(/em \w+ vai para/.test(linha), 'e quando vem a vez dos outros — senão a chave parece não fazer nada');
+
+    /* Clicar troca a pessoa de metade e regera. Sem regerar, o clique
+       pareceria não ter efeito: quem muda de metade muda de direito. */
+    const antes = await page.evaluate(() => document.querySelectorAll('.nm-btn.ouro').length);
+    await page.click('.nm-btn:not(.ouro)');
+    await page.waitForTimeout(700);
+    const depois = await page.evaluate(() => document.querySelectorAll('.nm-btn.ouro').length);
+    ok(depois !== antes, `clicar num nome troca a metade dele (${antes} dourados viraram ${depois})`);
+  }
+
   sec('8. Fechar devolve o painel');
   {
     await page.keyboard.press('Escape');

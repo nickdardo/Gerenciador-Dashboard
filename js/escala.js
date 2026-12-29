@@ -6476,7 +6476,19 @@ async function escalaGerarFolgasPeloMotor(grupoFiltro, colabs, rotuloFiltro) {
     console.warn('Não consegui ler a virada do mês anterior:', err && err.message);
   }
 
-  const st = Object.assign(E.defaultSettings(), { regime, conjugada });
+  /* A Escala Online gera para o quadro inteiro.
+
+     No Gerenciador a conjugada passou a ser de metade do quadro, com a
+     metade marcada na planilha e o mês decidindo qual delas recebe.
+     Aqui não há onde marcar: esta tela monta o efetivo do banco, sem a
+     coluna FOLGA CONJUGADA e sem o clique no nome. Deixar a regra nova
+     valer aqui faria a conjugada sumir em silêncio — ninguém estaria na
+     metade da vez, e o mês sairia sem par nenhum, sem nada na tela
+     dizendo por quê.
+
+     Então esta tela fica explicitamente no comportamento antigo, para
+     todos, até ganhar a sua própria forma de marcar. */
+  const st = Object.assign(E.defaultSettings(), { regime, conjugada, conjugadaGrupo: 'todos' });
   E.generate(modelo, st, { passes: 4 });
 
   /* O que o motor escreveu, e SÓ o que ele escreveu: dia que já tinha

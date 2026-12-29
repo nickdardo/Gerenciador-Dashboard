@@ -242,7 +242,11 @@ sec('5b. O que o gerador produz, o validador aceita');
 
 sec('6. A conjugada vale no regime novo');
 {
-  const st = cfg('5x2e', { conjugada: true });
+  /* A conjugada passou a ser de metade do quadro, com a metade marcada
+     na planilha e o mês decidindo qual recebe. Aqui a pergunta é outra
+     — se o equilíbrio do domingo e a conjugada convivem —, então ela é
+     fixada em "todos". O rodízio tem o seu próprio arquivo. */
+  const st = cfg('5x2e', { conjugada: true, conjugadaGrupo: 'todos' });
   const r = rodar(2027, 0, 29, st);
   ok(r.mediaDom > r.mediaOutros + 2,
     `com as folgas conjugadas ligadas o domingo continua à frente: ${r.mediaDom.toFixed(1)} contra ${r.mediaOutros.toFixed(1)}`);

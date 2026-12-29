@@ -122,7 +122,33 @@
     return out;
   }
 
-  function parseSheet(xml, sst) {
+  /* As cores das células, por índice de estilo.
+
+     O .xlsx guarda em cada célula um índice (s="12") que aponta para
+     cellXfs, que aponta para um fill, que tem a cor. Três saltos. Vale
+     a pena porque é assim que a operação marca quem recebe a folga
+     conjugada: pintando o nome de dourado na planilha, não digitando X
+     numa coluna. Ler só a coluna deixaria a marcação de fora. */
+  function fillsPorEstilo(xmlEstilos) {
+    if (!xmlEstilos) return [];
+    const i = xmlEstilos.indexOf('<fills'), j = xmlEstilos.indexOf('</fills>');
+    const fills = (i < 0 || j < 0) ? [] :
+      [...xmlEstilos.slice(i, j).matchAll(/<fill\b[^>]*?(?:\/>|>[\s\S]*?<\/fill>)/g)].map((m) => m[0]);
+    const a = xmlEstilos.indexOf('<cellXfs'), b = xmlEstilos.indexOf('</cellXfs>');
+    if (a < 0 || b < 0) return [];
+    const xfs = [...xmlEstilos.slice(a, b).matchAll(/<xf\b[^>]*?(?:\/>|>[\s\S]*?<\/xf>)/g)].map((m) => m[0]);
+    return xfs.map((xf) => {
+      const fid = Number((xf.match(/fillId="(\d+)"/) || [])[1] || 0);
+      const f = fills[fid] || '';
+      /* A assinatura é o texto do preenchimento, não uma cor resolvida:
+         tema, tonalidade e RGB entram todos. Não é preciso saber QUE
+         cor é — basta saber que é diferente da dos outros nomes. */
+      if (/patternType="none"/.test(f) || !f) return '';
+      return f.replace(/\s+/g, '');
+    });
+  }
+
+  function parseSheet(xml, sst, estilos) {
     const cells = new Map();
     const a = xml.indexOf('<sheetData'); const b = xml.lastIndexOf('</sheetData>');
     if (a < 0 || b < 0) return cells;
@@ -140,6 +166,10 @@
       else if (t === 'b') v = vm ? vm[1] === '1' : null;
       else if (t === 'e') v = vm ? '#ERR' : null;
       else v = vm ? Number(vm[1]) : null;
+      if (estilos) {
+        const si = attr(at, 's');
+        if (si != null && si !== '') estilos.set(ref, Number(si));
+      }
       if (v === null || v === '') continue;
       cells.set(ref, v);
     }
@@ -159,6 +189,7 @@
       tgt = tgt.startsWith('/') ? tgt.slice(1) : 'xl/' + tgt.replace(/^\.\//, '');
       relMap[id] = tgt;
     }
+    const fillsXf = fillsPorEstilo(await txt('xl/styles.xml'));
     const sstXml = await txt('xl/sharedStrings.xml');
     const sst = sstXml ? parseSST(sstXml) : [];
     const sheets = [];
@@ -169,11 +200,12 @@
     }
     for (const s of sheets) {
       if (s.state !== 'visible' || !byName.has(s.path)) { s.cells = new Map(); continue; }
-      s.cells = parseSheet(await txt(s.path), sst);
+      s.estilos = new Map();
+      s.cells = parseSheet(await txt(s.path), sst, s.estilos);
     }
     // `date1904` muda o significado de toda data do arquivo (ver serialToDate).
     const date1904 = /<workbookPr[^>]*date1904="(1|true)"/.test(wbXml);
-    return { entries, byName, sheets, wbXml, date1904 };
+    return { entries, byName, sheets, wbXml, date1904, fillsXf };
   }
 
   /* ---------- Modelo ---------- */
@@ -274,7 +306,36 @@
     return 'Abaixo da linha de datas, preciso de matrícula na coluna A e nome na coluna B.';
   }
 
+  /* ───────── A MARCAÇÃO DO NOME DOURADO ─────────
+
+     A operação marca quem recebe a folga conjugada PINTANDO o nome na
+     planilha, não digitando X numa coluna. Conferido no arquivo do
+     cliente: a coluna existe e traz 1 e 0, mas há bases em que ela está
+     zerada e a marcação vive só na cor.
+
+     Então são duas fontes, nesta ordem: a coluna, quando ela diz algo;
+     a cor do nome, quando a coluna cala.
+
+     A cor não é comparada contra um dourado fixo. Seria um palpite — há
+     tons de dourado, gradiente, tema claro e escuro — e um palpite
+     errado marcaria gente demais ou gente nenhuma. Em vez disso, dentro
+     de cada aba, o preenchimento MAIS COMUM entre os nomes é tido como
+     o normal, e quem foge dele está marcado. Isso se calibra sozinho em
+     qualquer paleta, e falha apenas se mais da metade estiver pintada —
+     caso em que a tela mostra a contagem e o usuário vê na hora. */
+  const marcadoNaColuna = (v) => {
+    if (v === 1 || v === true) return true;
+    const t = String(v ?? '').trim().toUpperCase();
+    return t === '1' || t === 'X' || t === 'SIM' || t === 'S';
+  };
+
   function buildModel(wb) {
+    const fillsXf = wb.fillsXf || [];
+    const fillDoNome = (sh, linha) => {
+      if (!sh || !sh.estilos) return '';
+      const si = sh.estilos.get('B' + linha);
+      return si == null ? '' : (fillsXf[si] || '');
+    };
     // O calendário do arquivo vale para todas as datas dele.
     const d1904 = !!(wb && wb.date1904);
     const out = { sheets: [], month: null, unknownCodes: new Set(), empCount: 0, diag: [], ocultas: [],
@@ -392,12 +453,13 @@
         };
         const find = (pred) => olha(pred, lastCur + 1, maxCol, [hdr])
           || olha(pred, 3, firstCur - 1, [hdr, dr.r]);
-        /* A coluna FOLGA AGRUPADA saiu do modelo, mas continua sendo
-           procurada: planilha que o cliente já tem em mãos ainda a traz,
-           e deixar de ler o cabeçalho faria a coluna virar dia de escala
-           ou atrapalhar a conta das colunas vizinhas. O valor não decide
-           mais nada na geração — é lido e guardado, nada além disso. */
-        const goldCol = find((s) => s === 'FOLGAAGRUPADA');
+        /* A coluna que diz quem está na metade A do rodízio da folga
+           conjugada. O cabeçalho novo é FOLGA CONJUGADA; o antigo,
+           FOLGA AGRUPADA, continua sendo aceito — planilha que o cliente
+           já tem em mãos ainda o traz, e deixar de ler o cabeçalho faria
+           a coluna virar dia de escala ou atrapalhar a conta das colunas
+           vizinhas. */
+        const goldCol = find((s) => s === 'FOLGACONJUGADA' || s === 'FOLGAAGRUPADA');
         const chCol = find((s) => s === 'CARGAHORARIA' || s === 'CH');
         const teamCol = find((s) => s === 'EQUIPE');
         const ehEntrada = (s) => s === 'ENTRADA';
@@ -569,7 +631,8 @@
           const emp = {
             id: sh.name + '!' + r, row: r, mat: matLida, name: temNome ? B.trim() : '', vaga, fixed, prev: prevCodes,
             ch: typeof chv === 'number' ? Math.round(chv) : null,
-            gold: gv === 1 || gv === true || gv === '1',
+            gold: marcadoNaColuna(gv),
+            _fillNome: fillDoNome(sh, r),
             team: teamCol ? String(get(r, teamCol) ?? '') : '',
             entrada: entCol ? fmtTime(get(r, entCol)) : '', saida: entCol ? fmtTime(get(r, entCol + 1)) : '',
             _entTexto: entCol && typeof get(r, entCol) === 'string' && get(r, entCol).trim() ? get(r, entCol).trim() : '',
@@ -591,6 +654,11 @@
           run.emps.push(emp); out.empCount++;
         }
         closeRun();
+        /* A coluna da metade viaja com o bloco: é ela que a gravação
+           usa para devolver ao arquivo quem foi marcado na tela. Sem
+           isso, o clique no nome viveria só na sessão do navegador e o
+           próximo mês começaria do zero. */
+        block.goldCol = goldCol != null ? goldCol : null;
         if (block.groups.length) sheet.blocks.push(block);
         else {
           anota(`Achei os dias do mês na linha ${dr.r}, mas nenhuma pessoa abaixo deles.`,
@@ -605,6 +673,46 @@
       err.ocultas = out.ocultas;
       throw err;
     }
+    /* A cor do nome entra quando a coluna cala.
+
+       Por ABA, não pelo arquivo inteiro: uma base pode ter a coluna
+       preenchida na rampa e a marcação só na cor no checkin, e decidir
+       pelo arquivo todo faria uma das duas ser ignorada.
+
+       O preenchimento mais comum entre os nomes daquela aba é o normal;
+       quem foge dele está marcado. Se todos forem iguais, não há
+       marcação nenhuma — e aí ninguém é marcado, que é o certo: uma aba
+       sem nome pintado é uma aba sem ninguém escolhido. */
+    for (const sh of out.sheets) {
+      const gente = (sh.blocks || []).flatMap((b) => (b.groups || []).flatMap((g) => g.emps || []));
+      if (!gente.length) continue;
+      if (gente.some((e) => e.gold)) { sh.marcacao = 'coluna'; continue; }
+
+      const quantos = new Map();
+      for (const e of gente) {
+        const f = e._fillNome || '';
+        quantos.set(f, (quantos.get(f) || 0) + 1);
+      }
+      if (quantos.size < 2) { sh.marcacao = 'nenhuma'; continue; }
+
+      /* Sem pintura é o normal, quando há alguém sem pintura. Pintar é
+         o ato deliberado; não pintar é o estado de repouso.
+
+         A regra da maioria sozinha não serve e isso foi medido: numa
+         aba de duas pessoas, uma pintada e uma não, o empate deixava a
+         ordem do Map decidir — e a leitura saía invertida, marcando
+         justamente quem não tinha sido pintado. Com metade do quadro
+         marcado, que é o caso de uso, o empate é o caso COMUM.
+
+         A maioria fica como reserva para a aba em que todos os nomes
+         têm alguma cor e a diferença é entre dois tons. */
+      let comum, max = -1;
+      if (quantos.has('')) comum = '';
+      else for (const [f, n] of quantos) if (n > max) { max = n; comum = f; }
+      for (const e of gente) e.gold = (e._fillNome || '') !== comum;
+      sh.marcacao = 'cor';
+    }
+
     out.unknownCodes = [...out.unknownCodes].sort();
     return out;
   }
@@ -683,6 +791,61 @@
      das 29 pessoas. Um número que o gerador e o conferente leem de
      fontes diferentes é um defeito esperando a hora. */
   const tetoDomingos = (st) => (equilibrada(st) ? TETO_DOM_EQ : 1);
+
+  /* ───────── QUEM RECEBE A FOLGA CONJUGADA ─────────
+
+     A conjugada deixou de ser de todos. A planilha marca uma METADE do
+     quadro — a coluna FOLGA CONJUGADA, X para quem está nela — e o mês
+     decide qual das duas metades recebe. Mês par, metade marcada; mês
+     ímpar, a outra. Assim em dois meses todo mundo passa, e ninguém
+     fica de fora para sempre, que é o que aconteceria com uma marcação
+     fixa: a mesma metade levaria conjugada todos os meses.
+
+     O rodízio sai do CALENDÁRIO, não de memória guardada. É de
+     propósito: guardar em arquivo ou no navegador criaria um estado que
+     pode se perder, divergir entre máquinas ou ficar velho — e aí duas
+     pessoas gerando o mesmo mês teriam resultados diferentes. Pelo mês,
+     a conta é a mesma em qualquer lugar e em qualquer ordem.
+
+     Uma observação medida, que vale registrar aqui porque alguém vai
+     perguntar: limitar a conjugada a metade do quadro NÃO economiza
+     efetivo. Com 29 pessoas, a gente de folga por dia foi de 1,36 de
+     desvio com ninguém marcado a 1,39 com todos, e o pior dia de um
+     grupo de cinco ficou em 2 de 5 fora nos três cenários. A conjugada
+     não dá folga a mais: junta as duas que a semana já tinha. O que a
+     metade compra é controle sobre QUEM fica fora dois dias seguidos —
+     coisa que o modelo não enxerga, porque não conhece função nem
+     habilitação. */
+  const GRUPOS_CONJ = ['A', 'B'];
+
+  function grupoDaVez(st, month) {
+    if (st && st.conjugadaGrupo && GRUPOS_CONJ.includes(st.conjugadaGrupo)) return st.conjugadaGrupo;
+    if (st && st.conjugadaGrupo === 'todos') return 'todos';
+    const m = month && typeof month.month === 'number' ? month.month : 0;
+    return GRUPOS_CONJ[m % 2];
+  }
+
+  const grupoDe = (emp) => (emp && emp.gold ? 'A' : 'B');
+
+  function recebeConjugada(emp, st, month) {
+    if (!st || !st.conjugada) return false;
+    if ((REGIMES[regimeDe(st)].folgasSemana || 0) < 2) return false;
+    const vez = grupoDaVez(st, month);
+    return vez === 'todos' ? true : grupoDe(emp) === vez;
+  }
+
+  /* Quantos recebem neste mês, e quantos ficam para o próximo. A tela
+     precisa dizer isso antes de gerar: uma chave ligada que atende 0
+     pessoas é indistinguível de uma chave desligada. */
+  function contagemConjugada(model, st) {
+    const todos = (model && model.sheets ? model.sheets : [])
+      .flatMap((s) => (s.blocks || []).flatMap((b) => (b.groups || []).flatMap((g) => g.emps || [])));
+    const vez = grupoDaVez(st, model && model.month);
+    const naVez = todos.filter((e) => (vez === 'todos' ? true : grupoDe(e) === vez)).length;
+    return { total: todos.length, naVez, vez,
+      grupoA: todos.filter((e) => grupoDe(e) === 'A').length,
+      grupoB: todos.filter((e) => grupoDe(e) === 'B').length };
+  }
   const REGIME_PADRAO = '6x1';
   const regimeDe = (st) => (st && REGIMES[st.regime] ? st.regime : REGIME_PADRAO);
 
@@ -1219,7 +1382,10 @@
           folga mais adiante. Medido: 41 domingos para 29 pessoas, contra
           os 29 que a regra pede. Com dois F o problema não existe,
           porque o domingo entra pela porta normal. */
-    const conjugadaOn = !!st.conjugada && (REGIMES[regimeDe(st)].folgasSemana || 0) >= 2 && ctx.faOn;
+    /* ctx.faOn vinha fixo em true desde que a folga agrupada saiu. É
+       aqui que a conjugada deixa de ser de todos: quem não está na
+       metade da vez passa direto, com as duas folgas soltas da semana. */
+    const conjugadaOn = ctx.faOn && recebeConjugada(emp, st, ctx.month);
     if (conjugadaOn) {
       /* Par que já veio da planilha (férias coladas não contam — o que
          interessa é folga encostada em folga) não é substituído. */
@@ -1267,7 +1433,7 @@
 
   function generate(model, st, opts = {}) {
     const D = model.month.days, dow = model.month.dow;
-    const ctx = { D, dow, st, faOn: true };
+    const ctx = { D, dow, st, faOn: true, month: model.month };
     /* O AF do aniversariante entra antes da distribuição: a data é fixa e
        o solver precisa enxergá-la como ponto travado, não escolher em
        cima dela. É idempotente — decide sempre a partir de `_fixed0`, o
@@ -1456,7 +1622,11 @@
           if (ehFolga(codes[d], st) && ehFolga(codes[d + 1], st)) pares.push(d);
         }
         const faDays = codes.map((c, d) => (c === 'FA' ? d : -1)).filter((d) => d >= 0);
-        if (st.conjugada) {
+        /* Só cobra de quem está na metade da vez. Sem isso, metade do
+           quadro sairia com "sem folga conjugada no mês" — um aviso
+           verdadeiro e errado ao mesmo tempo: a pessoa não tinha mesmo
+           de ter, e o painel estaria acusando a própria regra. */
+        if (st.conjugada && recebeConjugada(e, st, model.month)) {
           if (!pares.length) {
             const temEspaco = codes.some((c, d) => d + 1 < D && dow[d] !== 0
               && !e.fixed[d] && !e.manual[d] && !e.fixed[d + 1] && !e.manual[d + 1]);
@@ -1900,6 +2070,17 @@
         if (!upd.has(e.row)) upd.set(e.row, new Map());
         upd.get(e.row).set(block.cur[d], v);
       }
+      /* A metade do rodízio volta para a planilha. Só quando a coluna
+         existe no arquivo: criar coluna aqui mexeria na largura e na
+         conta das colunas vizinhas, que é o tipo de estrago que só
+         aparece quando o usuário abre o arquivo. */
+      for (const block of sheet.blocks) {
+        if (block.goldCol == null) continue;
+        for (const g of block.groups) for (const e of g.emps) {
+          if (!upd.has(e.row)) upd.set(e.row, new Map());
+          upd.get(e.row).set(block.goldCol, e.gold ? 'X' : '');
+        }
+      }
       if (upd.size) bySheet.set(sheet.path, upd);
     }
     return patchWorkbook(wb, bySheet);
@@ -2153,7 +2334,8 @@
 
   const api = { loadWorkbook, buildModel, generate, validate, groupTSV, buildXlsx, defaultSettings, kind, quebraSequencia, eff, colName, DOW, MESES,
     loadCursos, indexarCursos, aplicarCursos, limparCursos, matNum, dataCurso, patchWorkbook,
-    REGIMES, REGIME_PADRAO, regimeDe, equilibrada, PESO_DOM, pesoDoDia, tetoDomingos, requirement, serialToDate, marcarRepetidos, chaveNome,
+    REGIMES, REGIME_PADRAO, regimeDe, equilibrada, PESO_DOM, pesoDoDia, tetoDomingos,
+    recebeConjugada, grupoDaVez, grupoDe, contagemConjugada, GRUPOS_CONJ, requirement, serialToDate, marcarRepetidos, chaveNome,
     aplicarAniversarios, diaMes, acharColunaAniversario, finalizarXlsx,
     /* O leitor e o escritor de zip saem daqui porque o otimizador de
        distribuição precisa fazer cirurgia no mesmo tipo de arquivo, e

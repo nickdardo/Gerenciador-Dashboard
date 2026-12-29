@@ -419,7 +419,7 @@ sec('13. Folga conjugada: duas folgas juntas, uma vez no mês');
      domingo, para todo mundo, quando a opção está ligada. O que a
      seção cobra continua sendo o mesmo risco de antes — o par não pode
      virar privilégio de alguns nem repetir toda semana. */
-  const st = Object.assign(E.defaultSettings(), { regime: '5x2', conjugada: true });
+  const st = Object.assign(E.defaultSettings(), { regime: '5x2', conjugada: true, conjugadaGrupo: 'todos' /* a regra por metade tem arquivo próprio; aqui mede-se a conjugada em si */ });
   const mm = mkMonth(2026, 7);
   const emps = Array.from({ length: 10 }, () => mkEmp(mm.days, { ch: 180 }));
   const model = mkModel(2026, 7, [emps]);
@@ -465,7 +465,7 @@ sec('15. O FA antigo continua sendo lido como folga');
      semana — a exigência de sábado ou segunda era da regra velha e saiu
      com ela. Se isso voltar a acusar erro, escala já fechada começa a
      reclamar sozinha. */
-  const st = Object.assign(E.defaultSettings(), { regime: '5x2', conjugada: true });
+  const st = Object.assign(E.defaultSettings(), { regime: '5x2', conjugada: true, conjugadaGrupo: 'todos' /* a regra por metade tem arquivo próprio; aqui mede-se a conjugada em si */ });
   const mm = mkMonth(2026, 7);
   const quarta = mm.dow.findIndex((d) => d === 3);
   const manual = new Array(mm.days).fill('');
@@ -681,7 +681,7 @@ sec('15f. A ilha: um dia trabalhado sozinho entre duas folgas');
     const model = mkModel(2027, 0, [emps]);
     model.sheets[0].chTable = [{ ch: 180, maxH: 150, jorn: 6 }];
     for (const e of emps) e.manual[22] = 'F';
-    E.generate(model, Object.assign({}, st, { regime: '5x2', conjugada: true }), { passes: 4 });
+    E.generate(model, Object.assign({}, st, { regime: '5x2', conjugada: true, conjugadaGrupo: 'todos' /* a regra por metade tem arquivo próprio; aqui mede-se a conjugada em si */ }), { passes: 4 });
     const total = emps.reduce((a, e) => a + ilhasDe(model, e).length, 0);
     const comPar = emps.filter((e) => e.stat && e.stat.conjugadas).length;
     ok(total === 0, 'no modo conjugada o par também não forma ilha' + (total ? ` (vieram ${total})` : ''));

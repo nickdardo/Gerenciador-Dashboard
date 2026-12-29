@@ -152,18 +152,29 @@
     /* Depois das datas ficam só as duas que quase ninguém usa e o
        alarme: fora da vista, porque na maior parte das linhas estão
        vazias. */
-    /* A coluna FOLGA AGRUPADA saiu.
+    /* A coluna FOLGA CONJUGADA — a antiga FOLGA AGRUPADA, de volta com
+       outra pergunta.
 
-       Ela marcava quem tinha direito à folga agrupada — um privilégio
-       pessoa a pessoa, colado ao domingo. A regra virou folga
-       CONJUGADA: duas folgas em dias seguidos, dentro de uma semana,
-       para todo mundo, ligada no painel e não na planilha. A coluna não
-       tinha mais o que responder, e coluna sem resposta é lugar onde
-       alguém marca um X esperando efeito.
+       A primeira marcava um privilégio permanente: quem tinha direito à
+       folga agrupada. Ela saiu quando a conjugada passou a valer para
+       todos, porque coluna sem resposta é lugar onde alguém marca um X
+       esperando efeito.
 
-       O motor continua lendo o cabeçalho antigo em arquivos que já o
-       tenham: ele procura as colunas pelo nome, não pela posição. */
-    const C_EQUIPE = L + 1, C_CONF = L + 2;
+       Agora ela responde de novo, e por outra coisa: qual METADE do
+       quadro a pessoa ocupa no rodízio. X é a metade A, vazio é a B, e
+       o mês decide qual das duas recebe a conjugada — em dois meses
+       todo mundo passa. O painel também grava aqui o que foi marcado
+       clicando no nome, então a planilha e a tela não divergem.
+
+       O motor procura as colunas pelo nome e aceita os dois cabeçalhos,
+       o novo e o antigo: arquivo que já está em circulação continua
+       valendo. */
+    /* A coluna nova entra DEPOIS da CONFERIR, não no meio: inserir
+       entre as datas e a EQUIPE desloca tudo o que vem atrás, e a
+       fórmula da CONFERIR e quem lê o arquivo por posição quebram
+       junto. Medido do jeito errado primeiro — 25 verificações caíram
+       de uma vez. */
+    const C_EQUIPE = L + 1, C_CONF = L + 2, C_CONJ = L + 3;
 
     set(1, 1, 'GERENCIADOR DE FOLGAS');
     set(2, 1, subtitulo || `${MESES[mes0]} de ${ano}`);
@@ -218,6 +229,7 @@
        O motor as acha aqui porque é onde ele sempre procurou primeiro.
        CONFERIR ele ignora: procura cabeçalhos conhecidos e uma coluna
        que pareça aniversário, e texto não parece data. */
+    set(LINHA_DATA, C_CONJ, 'FOLGA CONJUGADA');
     set(HDR, C_EQUIPE, 'EQUIPE');
     set(LINHA_DATA, C_CONF, 'CONFERIR');
 
