@@ -268,6 +268,80 @@ sec('7. A marcação chega até a folga conjugada');
   eq(E.contagemConjugada(m, st).naVez, 5, 'a contagem da tela bate com os pintados');
 }
 
+sec('8. Gravar de volta nunca destrói uma fórmula');
+{
+  /* Esta seção existe por causa de um arquivo corrompido na mão do
+     usuário, hoje.
+
+     A gravação da metade escrevia X na coluna FOLGA CONJUGADA de toda
+     pessoa. Na planilha dele, essa coluna é CALCULADA — 277 das células
+     tinham fórmula —, e a gravação as trocou por texto literal. O Excel
+     abriu pedindo para recuperar o conteúdo.
+
+     Medido depois, no arquivo real: 0 fórmulas perdidas antes do
+     recurso, 277 com o defeito, 0 depois do conserto. Uma coluna que o
+     cliente calcula é resposta dele, não campo de anotação do painel. */
+  const pessoas = [
+    { mat: 168010, nome: 'TINA', dourado: false, coluna: null },
+    { mat: 168020, nome: 'URSULA', dourado: false, coluna: null },
+  ];
+  // A coluna existe, e as células dela são fórmula — como na planilha real.
+  let aba = montarAba(pessoas, { comColuna: true });
+  const colConj = 3 + 31 + 1;
+  const letra = colName(colConj);
+  aba = aba
+    .replace(`<row r="3">`, `<row r="3">`)
+    .replace(/<\/row><row r="4">/, '</row><row r="4">');
+  // injeta a fórmula nas duas linhas de gente
+  for (const r of [3, 4]) {
+    aba = aba.replace(`<row r="${r}">`,
+      `<row r="${r}">`).replace(new RegExp(`(<row r="${r}">)`),
+      `$1<c r="${letra}${r}" s="0"><f>IF(A${r}>0,1,0)</f><v>1</v></c>`);
+  }
+  const buf = await montarArquivo({ ESCALA: aba });
+  const wb = await E.loadWorkbook(buf);
+  const m = E.buildModel(wb);
+  const g = gente(m);
+  eq(g.length, 2, 'as duas pessoas são lidas');
+
+  const st = Object.assign(E.defaultSettings(), { regime: '5x2', conjugada: true });
+  E.generate(m, st);
+  g[0].gold = true;                       // o clique no nome, marcando alguém
+  const saida = await E.buildXlsx(wb, m);
+  const bytes = saida instanceof Uint8Array ? saida : new Uint8Array(await saida.arrayBuffer());
+
+  const dec = new TextDecoder();
+  const ent = E.readZip(bytes);
+  const xml = dec.decode(await E.entryBytes(ent.find((e) => e.name === 'xl/worksheets/sheet1.xml')));
+  const celulas = new Map();
+  for (const c of xml.matchAll(/<c\s([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
+    const ref = (c[1].match(/r="([A-Z]+\d+)"/) || [])[1];
+    if (ref) celulas.set(ref, c[2] || '');
+  }
+  for (const r of [3, 4]) {
+    ok(/<f[\s>]/.test(celulas.get(letra + r) || ''),
+      `a fórmula de ${letra}${r} sobrevive à exportação — o painel não escreve por cima de conta do cliente`);
+  }
+  ok(!/<is><t>X<\/t><\/is>/.test(celulas.get(letra + '3') || ''),
+    'e o X não é gravado onde havia fórmula');
+
+  /* A contrapartida: onde a célula está livre, a marcação É gravada. */
+  const livres = [
+    { mat: 168030, nome: 'VERA', dourado: false, coluna: '' },
+    { mat: 168040, nome: 'WALTER', dourado: false, coluna: '' },
+  ];
+  const buf2 = await montarArquivo({ ESCALA: montarAba(livres, { comColuna: true }) });
+  const wb2 = await E.loadWorkbook(buf2);
+  const m2 = E.buildModel(wb2);
+  E.generate(m2, Object.assign(E.defaultSettings(), { regime: '5x2', conjugada: true }));
+  gente(m2)[0].gold = true;
+  const s2 = await E.buildXlsx(wb2, m2);
+  const b2 = s2 instanceof Uint8Array ? s2 : new Uint8Array(await s2.arrayBuffer());
+  const x2 = new TextDecoder().decode(await E.entryBytes(E.readZip(b2).find((e) => e.name === 'xl/worksheets/sheet1.xml')));
+  ok(x2.includes(`<c r="${letra}3"`) && /<t>X<\/t>/.test(x2),
+    'em célula livre, a marcação é gravada normalmente');
+}
+
 /* ===================================================================== */
 console.log('');
 console.log('──────────────────────────────────────────────────────────');

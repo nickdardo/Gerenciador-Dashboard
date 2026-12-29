@@ -2070,15 +2070,24 @@
         if (!upd.has(e.row)) upd.set(e.row, new Map());
         upd.get(e.row).set(block.cur[d], v);
       }
-      /* A metade do rodízio volta para a planilha. Só quando a coluna
-         existe no arquivo: criar coluna aqui mexeria na largura e na
-         conta das colunas vizinhas, que é o tipo de estrago que só
-         aparece quando o usuário abre o arquivo. */
+      /* A metade do rodízio volta para a planilha — mas com cuidado.
+
+         Só quando a coluna existe no arquivo: criar coluna aqui mexeria
+         na largura e na conta das colunas vizinhas.
+
+         E NUNCA por cima de uma fórmula. Isto custou um arquivo
+         corrompido na mão do usuário: na planilha dele, 279 das 300
+         células dessa coluna são calculadas, e a gravação as trocava
+         por um X literal. O Excel abriu pedindo para recuperar o
+         conteúdo. Uma coluna que o cliente calcula é resposta dele, não
+         campo de anotação do painel — a marcação vai para lá só onde há
+         célula livre para recebê-la. A decisão de pular fica no
+         `patchSheet`, que é quem enxerga o conteúdo original. */
       for (const block of sheet.blocks) {
         if (block.goldCol == null) continue;
         for (const g of block.groups) for (const e of g.emps) {
           if (!upd.has(e.row)) upd.set(e.row, new Map());
-          upd.get(e.row).set(block.goldCol, e.gold ? 'X' : '');
+          upd.get(e.row).set(block.goldCol, { v: e.gold ? 'X' : '', soFormulaNao: true });
         }
       }
       if (upd.size) bySheet.set(sheet.path, upd);
@@ -2323,9 +2332,22 @@
       const re = /<c\s([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g; let m;
       body = body || '';
       while ((m = re.exec(body))) cells.push({ c: splitRef(attr(m[1], 'r')).c, xml: m[0], s: attr(m[1], 's') });
+      /* Um valor pode vir embrulhado em { v, soFormulaNao } — é a
+         marcação da metade, que não pode sobrescrever conta nenhuma.
+         Célula com <f> dentro é fórmula do cliente: passa batido. */
+      const valorDe = (x) => (x && typeof x === 'object' && 'v' in x) ? x.v : x;
+      const ehSuave = (x) => !!(x && typeof x === 'object' && x.soFormulaNao);
+      const temFormula = (xml) => /<f[\s>/]/.test(xml);
+
       const seen = new Set();
-      for (const cell of cells) if (u.has(cell.c)) { cell.xml = cellXml(colName(cell.c) + r, cell.s, u.get(cell.c)); seen.add(cell.c); }
-      for (const [c, v] of u) if (!seen.has(c)) cells.push({ c, xml: cellXml(colName(c) + r, null, v) });
+      for (const cell of cells) {
+        if (!u.has(cell.c)) continue;
+        const bruto = u.get(cell.c);
+        seen.add(cell.c);
+        if (ehSuave(bruto) && temFormula(cell.xml)) continue;   // a conta do cliente fica
+        cell.xml = cellXml(colName(cell.c) + r, cell.s, valorDe(bruto));
+      }
+      for (const [c, v] of u) if (!seen.has(c)) cells.push({ c, xml: cellXml(colName(c) + r, null, valorDe(v)) });
       cells.sort((a, b) => a.c - b.c);
       const openAt = at.replace(/\/$/, '').trimEnd();
       return `<row ${openAt}>${cells.map((x) => x.xml).join('')}</row>`;
