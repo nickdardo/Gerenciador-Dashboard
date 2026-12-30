@@ -342,6 +342,75 @@ sec('8. Gravar de volta nunca destrói uma fórmula');
     'em célula livre, a marcação é gravada normalmente');
 }
 
+sec('9. Toda célula gravada tem endereço válido');
+{
+  /* Esta seção existe por causa do segundo arquivo corrompido na mão do
+     usuário — e o diagnóstico demorou porque o XML estava PERFEITO.
+
+     Numa aba sem a coluna FOLGA CONJUGADA, o leitor devolve 0, e o
+     guarda da gravação testava `!= null`. Zero passa. A coluna 0 não
+     existe: colName(0) é string vazia, e a célula saía como
+     <c r="10"> — referência sem letra. O zip fica íntegro, o XML fica
+     bem formado, o Python valida, o LibreOffice abre. O Excel recusa o
+     arquivo inteiro e abre em branco.
+
+     Por isso o teste é ESTRUTURAL e não de boa formação: confere que
+     toda referência tem letra e número, que o número bate com a linha,
+     que as colunas saem em ordem crescente e que nenhuma se repete.
+
+     São DUAS defesas no motor contra isso — o guarda da coluna, que
+     exige inteiro positivo, e a rede na gravação, que descarta coluna
+     inválida antes de virar célula. Quebrando só uma, a outra segura e
+     este teste continua verde; é preciso derrubar as duas para ele
+     acusar. Foi conferido assim, de propósito: defesa em profundidade
+     só vale se alguém mediu que cada camada sozinha basta. */
+  function conferirEstrutura(xml) {
+    const num = (L) => { let n = 0; for (const ch of L) n = n * 26 + (ch.charCodeAt(0) - 64); return n; };
+    const achados = [];
+    let linhaAnt = 0;
+    for (const row of xml.matchAll(/<row\s([^>]*?)(?:\/>|>([\s\S]*?)<\/row>)/g)) {
+      const r = Number((row[1].match(/r="(\d+)"/) || [])[1]);
+      if (!(r > 0)) { achados.push('linha sem número'); continue; }
+      if (r <= linhaAnt) achados.push(`linha ${r} fora de ordem`);
+      linhaAnt = r;
+      let colAnt = 0; const vistas = new Set();
+      for (const c of (row[2] || '').matchAll(/<c\s([^>]*?)(?:\/>|>[\s\S]*?<\/c>)/g)) {
+        const ref = c[1].match(/r="([A-Z]+)(\d+)"/);
+        if (!ref) { achados.push(`célula sem endereço válido na linha ${r}: ${c[0].slice(0, 40)}`); continue; }
+        if (Number(ref[2]) !== r) achados.push(`${ref[0]} está dentro da linha ${r}`);
+        const n = num(ref[1]);
+        if (n <= colAnt) achados.push(`coluna ${ref[1]} fora de ordem na linha ${r}`);
+        if (vistas.has(n)) achados.push(`célula ${ref[1]}${r} repetida`);
+        vistas.add(n); colAnt = n;
+      }
+    }
+    return achados;
+  }
+
+  const pessoas = [
+    { mat: 169010, nome: 'XENIA', dourado: true },
+    { mat: 169020, nome: 'YAGO', dourado: false },
+    { mat: 169030, nome: 'ZARA', dourado: true },
+  ];
+
+  for (const [rot, comColuna] of [['sem a coluna da metade', false], ['com a coluna', true]]) {
+    const buf = await montarArquivo({ ESCALA: montarAba(pessoas, { comColuna }) });
+    const wb = await E.loadWorkbook(buf);
+    const m = E.buildModel(wb);
+    const st = Object.assign(E.defaultSettings(), { regime: '5x2', conjugada: true });
+    E.generate(m, st);
+    gente(m).forEach((e, i) => { e.gold = i % 2 === 0; });   // o clique no nome
+    const saida = await E.buildXlsx(wb, m);
+    const bytes = saida instanceof Uint8Array ? saida : new Uint8Array(await saida.arrayBuffer());
+    const xml = new TextDecoder().decode(
+      await E.entryBytes(E.readZip(bytes).find((e) => e.name === 'xl/worksheets/sheet1.xml')));
+
+    const achados = conferirEstrutura(xml);
+    eq(achados.length, 0, `${rot}: nenhum problema de estrutura` + (achados.length ? ' · ' + achados.slice(0, 2).join(' | ') : ''));
+    ok(!/<c r="\d/.test(xml), `${rot}: nenhuma referência começa por número — toda célula tem letra de coluna`);
+  }
+}
+
 /* ===================================================================== */
 console.log('');
 console.log('──────────────────────────────────────────────────────────');

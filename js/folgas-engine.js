@@ -2179,7 +2179,13 @@
          célula livre para recebê-la. A decisão de pular fica no
          `patchSheet`, que é quem enxerga o conteúdo original. */
       for (const block of sheet.blocks) {
-        if (block.goldCol == null) continue;
+        /* `> 0`, e não `!= null`.
+
+           Quando a aba não tem a coluna, o leitor devolve 0 — e 0 passa
+           por qualquer teste de nulo. A coluna 0 não existe: colName(0)
+           é string vazia, e a célula saía com referência <c r="10">, sem
+           letra. O Excel recusa o arquivo inteiro e abre em branco. */
+        if (!(block.goldCol > 0)) continue;
         for (const g of block.groups) for (const e of g.emps) {
           if (!upd.has(e.row)) upd.set(e.row, new Map());
           upd.get(e.row).set(block.goldCol, { v: e.gold ? 'X' : '', soFormulaNao: true });
@@ -2433,6 +2439,13 @@
       const valorDe = (x) => (x && typeof x === 'object' && 'v' in x) ? x.v : x;
       const ehSuave = (x) => !!(x && typeof x === 'object' && x.soFormulaNao);
       const temFormula = (xml) => /<f[\s>/]/.test(xml);
+
+      /* Rede de segurança: coluna que não é inteiro positivo não vira
+         célula. Uma referência sem letra — <c r="10"> — não é XML
+         inválido, então passa por qualquer verificação de boa formação,
+         e o Excel recusa o arquivo inteiro sem dizer onde. Barrar aqui
+         custa uma comparação e fecha a classe inteira do problema. */
+      for (const c of [...u.keys()]) if (!(c > 0) || !Number.isFinite(c)) u.delete(c);
 
       const seen = new Set();
       for (const cell of cells) {
